@@ -10,6 +10,9 @@ import {
     Min,
 } from 'class-validator';
 
+export type MediaTargetType =
+    'ROUTE_STOP' | 'MEMORY' | 'AVATAR' | 'ROUTE_COVER' | 'PROFILE_HIGHLIGHT';
+
 export class RequestPresignedUrlDto {
     @IsString()
     file_name!: string;
@@ -25,8 +28,14 @@ export class RequestPresignedUrlDto {
     mime_type!: string;
 
     @IsOptional()
-    @IsIn(['ROUTE_STOP', 'MEMORY', 'AVATAR'])
-    target_type?: 'ROUTE_STOP' | 'MEMORY' | 'AVATAR' = 'ROUTE_STOP';
+    @IsIn([
+        'ROUTE_STOP',
+        'MEMORY',
+        'AVATAR',
+        'ROUTE_COVER',
+        'PROFILE_HIGHLIGHT',
+    ])
+    target_type?: MediaTargetType = 'ROUTE_STOP';
 
     @IsOptional()
     @IsUUID()

@@ -9,6 +9,12 @@ import {
 import type { Point } from 'geojson';
 import { PlaceStatus } from '../../../common/enums';
 
+export interface PlaceMediaGalleryItem {
+    url: string;
+    author_username?: string | null;
+    author_display_name?: string | null;
+}
+
 @Entity('places')
 export class Place {
     @PrimaryGeneratedColumn('uuid')
@@ -51,10 +57,38 @@ export class Place {
     @Column({ type: 'jsonb', default: [] })
     google_types!: string[];
 
-    // Sunum katmanı (UI) ana kategorisi: 'FOOD' | 'ACCOMMODATION' | 'DESTINATION'
+    // Sunum katmanı (UI) ana kategorisi: 'FOOD' | 'ACCOMMODATION' | 'DESTINATION' | 'ACTIVITY'
     @Column({ length: 30, default: 'DESTINATION' })
     @Index()
     ui_category!: string;
+
+    // Mekan kartında görünen 1-2 cümlelik kısa özet
+    @Column({ type: 'text', nullable: true })
+    short_summary!: string | null;
+
+    // Okunabilir kategori etiketi (örn. "Tarihi & Manzara", "Gastronomi & Bağ Evi")
+    @Column({ type: 'varchar', length: 80, nullable: true })
+    category_label!: string | null;
+
+    // Mekanın ortalama yıldız puanı (örn. 4.9)
+    @Column({ type: 'decimal', precision: 3, scale: 2, default: 0 })
+    average_rating!: number;
+
+    // Doğrulanmış ziyaret sayısı (örn. 184)
+    @Column({ type: 'int', default: 0 })
+    verified_visit_count!: number;
+
+    // Mekan vitrin fotoğraf URL listesi
+    @Column({ type: 'jsonb', default: [] })
+    photo_urls!: string[];
+
+    // Fotoğraf ve çeken gezgin bilgisi
+    @Column({ type: 'jsonb', default: [] })
+    media_gallery!: PlaceMediaGalleryItem[];
+
+    // Google Places fallback ile eklenip eklenmediği
+    @Column({ type: 'boolean', default: false })
+    is_from_google_fallback!: boolean;
 
     // Topluluk tarafından verilen Vibe etiketleri ve oy sayıları: { "Gün Batımı": 42, "Sessiz": 15 }
     @Column({ type: 'jsonb', default: {} })

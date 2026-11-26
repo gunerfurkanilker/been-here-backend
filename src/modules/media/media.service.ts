@@ -1,4 +1,5 @@
 import {
+    BadRequestException,
     ForbiddenException,
     Injectable,
     NotFoundException,
@@ -15,9 +16,12 @@ import { User } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
 import {
     AttachStopMediaDto,
+    MediaTargetType,
     RemoveStopMediaDto,
     RequestPresignedUrlDto,
 } from './dto/media.dto';
+
+const MAX_ROUTE_COVER_MEDIA = 5;
 
 @Injectable()
 export class MediaService {
@@ -58,6 +62,11 @@ export class MediaService {
     async createPresignedUploadUrl(user: User, dto: RequestPresignedUrlDto) {
         const isPremium = this.usersService.isPremiumActive(user);
         const requestedCount = dto.requested_count ?? 1;
+        const targetType: MediaTargetType = dto.target_type ?? 'ROUTE_STOP';
+
+        if (requestedCount < 1) {
+            throw new BadRequestException('requested_count en az 1 olmalıdır.');
+        }
 
         // 1. MIME Type Kontrolü (Free üye sadece image/webp ve image/jpeg yükleyebilir, video engellenir)
         if (!isPremium) {
@@ -78,7 +87,7 @@ export class MediaService {
         }
 
         // 2. Durak Başına Fotoğraf ve Rota Başına Durak Kotası Kontrolü (Free: rota başı max 20 durak, durak başı max 3 foto -> doğal max 60 foto)
-        if (!isPremium && dto.target_type === 'ROUTE_STOP') {
+        if (!isPremium && targetType === 'ROUTE_STOP') {
             const maxPerStop = this.configService.get<number>(
                 'quotas.freeMaxPhotosPerStop',
                 3,
@@ -132,6 +141,16 @@ export class MediaService {
             }
         }
 
+        // 3. Rota Kapak Görseli (Route.featured_media_urls) Sahiplik ve Maks. 5 Görsel Kontrolü
+        let verifiedRouteId: string | undefined;
+        if (targetType === 'ROUTE_COVER') {
+            verifiedRouteId = await this.validateRouteCoverQuota(
+                user,
+                dto.route_id,
+                requestedCount,
+            );
+        }
+
         const bucketName = this.configService.get<string>(
             'r2.bucketName',
             'been-here-media',
@@ -146,8 +165,12 @@ export class MediaService {
         );
 
         const ext = this.getExtensionFromMime(dto.mime_type);
-        const folder = (dto.target_type ?? 'ROUTE_STOP').toLowerCase();
-        const objectKey = `${folder}/${user.id}/${randomUUID()}.${ext}`;
+        const objectKey = this.resolveObjectKey(
+            targetType,
+            user.id,
+            ext,
+            verifiedRouteId,
+        );
         const publicUrl = `${publicBaseUrl.replace(/\/$/, '')}/${objectKey}`;
 
         if (this.s3Client) {
@@ -373,6 +396,69 @@ export class MediaService {
             throw new ForbiddenException(
                 `Ücretsiz üyelikte bir rotaya toplam en fazla ${maxPerRoute} fotoğraf ekleyebilirsiniz (Upgrade to Premium).`,
             );
+        }
+    }
+
+    /**
+     * Rota kapak görseli (Route.featured_media_urls) yüklemelerinde rota sahipliğini
+     * ve maksimum 5 öne çıkarılan görsel sınırını doğrular.
+     */
+    async validateRouteCoverQuota(
+        user: User,
+        routeId: string | undefined,
+        requestedCount = 1,
+    ): Promise<string> {
+        const trimmedRouteId = routeId?.trim();
+        if (!trimmedRouteId) {
+            throw new BadRequestException(
+                'Rota kapak görseli yüklemek için route_id gereklidir.',
+            );
+        }
+
+        const route = await this.routeRepo.findOne({
+            where: { id: trimmedRouteId },
+        });
+        if (!route) {
+            throw new NotFoundException('Rota bulunamadı.');
+        }
+
+        if (route.user_id !== user.id) {
+            throw new ForbiddenException(
+                'Başka bir kullanıcıya ait rotaya kapak görseli yükleyemezsiniz.',
+            );
+        }
+
+        const currentCoverCount = Array.isArray(route.featured_media_urls)
+            ? route.featured_media_urls.length
+            : 0;
+        if (currentCoverCount + requestedCount > MAX_ROUTE_COVER_MEDIA) {
+            throw new ForbiddenException(
+                `Bir rotada en fazla ${MAX_ROUTE_COVER_MEDIA} öne çıkarılan kapak görseli bulunabilir.`,
+            );
+        }
+
+        return route.id ?? trimmedRouteId;
+    }
+
+    private resolveObjectKey(
+        targetType: MediaTargetType,
+        userId: string,
+        ext: string,
+        routeId?: string,
+    ): string {
+        const fileName = `${randomUUID()}.${ext}`;
+        switch (targetType) {
+            case 'ROUTE_COVER':
+                if (!routeId) {
+                    throw new BadRequestException(
+                        'Rota kapak görseli yüklemek için route_id gereklidir.',
+                    );
+                }
+                return `routes/${routeId}/covers/${fileName}`;
+            case 'PROFILE_HIGHLIGHT':
+                return `users/${userId}/highlights/${fileName}`;
+            default:
+                return `${targetType.toLowerCase()}/${userId}/${fileName}`;
         }
     }
 

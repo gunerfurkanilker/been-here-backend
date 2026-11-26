@@ -7,6 +7,7 @@ import { PlaceListItem } from './entities/place-list-item.entity';
 import { Route } from '../routes/entities/route.entity';
 import { RouteStop } from '../routes/entities/route-stop.entity';
 import { UsersModule } from '../users/users.module';
+import { GeographyModule } from '../geography/geography.module';
 import { PlacesService, PLACE_REFRESH_QUEUE } from './places.service';
 import { PlacesController } from './places.controller';
 import { PlaceRefreshProcessor } from './place-refresh.processor';
@@ -24,6 +25,7 @@ import { PlaceRefreshProcessor } from './place-refresh.processor';
             name: PLACE_REFRESH_QUEUE,
         }),
         UsersModule,
+        GeographyModule,
     ],
     controllers: [PlacesController],
     providers: [PlacesService, PlaceRefreshProcessor],

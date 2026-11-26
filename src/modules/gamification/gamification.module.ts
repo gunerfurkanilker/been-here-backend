@@ -4,6 +4,7 @@ import { User } from '../users/entities/user.entity';
 import { Place } from '../places/entities/place.entity';
 import { Route } from '../routes/entities/route.entity';
 import { RouteStop } from '../routes/entities/route-stop.entity';
+import { GeographyModule } from '../geography/geography.module';
 import { UserRegionalScore } from './entities/user-regional-score.entity';
 import { GamificationService } from './gamification.service';
 import { GamificationController } from './gamification.controller';
@@ -17,6 +18,7 @@ import { GamificationController } from './gamification.controller';
             RouteStop,
             UserRegionalScore,
         ]),
+        GeographyModule,
     ],
     controllers: [GamificationController],
     providers: [GamificationService],

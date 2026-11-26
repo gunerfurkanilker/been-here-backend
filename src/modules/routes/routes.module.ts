@@ -9,6 +9,7 @@ import { UsersModule } from '../users/users.module';
 import { PlacesModule } from '../places/places.module';
 import { GamificationModule } from '../gamification/gamification.module';
 import { MediaModule } from '../media/media.module';
+import { GeographyModule } from '../geography/geography.module';
 import { RoutesService } from './routes.service';
 import { RoutesController } from './routes.controller';
 
@@ -25,6 +26,7 @@ import { RoutesController } from './routes.controller';
         PlacesModule,
         GamificationModule,
         MediaModule,
+        GeographyModule,
     ],
     controllers: [RoutesController],
     providers: [RoutesService],

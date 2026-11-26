@@ -54,7 +54,23 @@ export class SearchPlacesQueryDto {
 
     @IsOptional()
     @IsString()
+    continent?: string;
+
+    @IsOptional()
+    @IsString()
+    continents?: string;
+
+    @IsOptional()
+    @IsString()
+    regions?: string;
+
+    @IsOptional()
+    @IsString()
     city?: string;
+
+    @IsOptional()
+    @IsString()
+    cities?: string;
 
     @IsOptional()
     @IsString()
@@ -62,10 +78,18 @@ export class SearchPlacesQueryDto {
 
     @IsOptional()
     @IsString()
+    districts?: string;
+
+    @IsOptional()
+    @IsString()
     country_code?: string;
 
     @IsOptional()
-    @IsIn(['FOOD', 'ACCOMMODATION', 'DESTINATION'])
+    @IsString()
+    country_codes?: string;
+
+    @IsOptional()
+    @IsIn(['FOOD', 'ACCOMMODATION', 'DESTINATION', 'ACTIVITY', 'STAY'])
     ui_category?: string;
 
     @IsOptional()
@@ -208,6 +232,50 @@ export class PlacesFeedQueryDto {
     @IsString()
     @MaxLength(64)
     seed?: string;
+
+    @IsOptional()
+    @IsString()
+    continent?: string;
+
+    @IsOptional()
+    @IsString()
+    continents?: string;
+
+    @IsOptional()
+    @IsString()
+    regions?: string;
+
+    @IsOptional()
+    @IsString()
+    country_code?: string;
+
+    @IsOptional()
+    @IsString()
+    country_codes?: string;
+
+    @IsOptional()
+    @IsString()
+    city?: string;
+
+    @IsOptional()
+    @IsString()
+    cities?: string;
+
+    @IsOptional()
+    @IsString()
+    district?: string;
+
+    @IsOptional()
+    @IsString()
+    districts?: string;
+
+    @IsOptional()
+    @IsIn(['FOOD', 'ACCOMMODATION', 'DESTINATION', 'ACTIVITY', 'STAY'])
+    ui_category?: string;
+
+    @IsOptional()
+    @IsString()
+    vibe?: string;
 }
 
 export class PlaceRelatedRoutesQueryDto {

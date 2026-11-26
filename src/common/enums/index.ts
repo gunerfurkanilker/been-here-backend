@@ -44,4 +44,63 @@ export enum UiCategory {
     FOOD = 'FOOD',
     ACCOMMODATION = 'ACCOMMODATION',
     DESTINATION = 'DESTINATION',
+    ACTIVITY = 'ACTIVITY',
 }
+
+export enum RouteDateMode {
+    FLEXIBLE = 'FLEXIBLE',
+    CURRENT_OR_PAST_TRIP = 'CURRENT_OR_PAST_TRIP',
+    UPCOMING_WEEKEND = 'UPCOMING_WEEKEND',
+    CUSTOM_RANGE = 'CUSTOM_RANGE',
+    SEASONS = 'SEASONS',
+}
+
+export enum Hemisphere {
+    NORTHERN = 'NORTHERN',
+    SOUTHERN = 'SOUTHERN',
+}
+
+const UI_CATEGORY_NORMALIZATION_MAP = new Map<string, UiCategory>([
+    ['FOOD', UiCategory.FOOD],
+    ['ACCOMMODATION', UiCategory.ACCOMMODATION],
+    ['STAY', UiCategory.ACCOMMODATION],
+    ['DESTINATION', UiCategory.DESTINATION],
+    ['ACTIVITY', UiCategory.ACTIVITY],
+]);
+
+/**
+ * Gelen kategori sorgularını (örn. mobildeki 'STAY') standart UiCategory enum değerine eşler.
+ */
+export function normalizeUiCategory(
+    category?: string | null,
+): UiCategory | null {
+    if (!category) return null;
+    const normalized = category.trim().toUpperCase();
+    if (!normalized) return null;
+    return UI_CATEGORY_NORMALIZATION_MAP.get(normalized) ?? null;
+}
+
+export const GLOBAL_RANK_LABELS: Record<GlobalRank, string> = {
+    [GlobalRank.WANDERER]: 'Wanderer',
+    [GlobalRank.EXPLORER]: 'Explorer',
+    [GlobalRank.PATHFINDER]: 'Pathfinder',
+    [GlobalRank.ELITE_TRAVELER]: 'Elite Traveler',
+    [GlobalRank.MASTER_OF_ROUTES]: 'Master of Routes',
+};
+
+export const STAY_TYPE_LABELS_TR: Record<StayType, string> = {
+    [StayType.PINNED_PLACE]: "PİN'li Mekan / Villa",
+    [StayType.HOTEL_3_STAR]: '3★ Otel',
+    [StayType.HOTEL_5_STAR]: '5★ Resort / Otel',
+    [StayType.BOUTIQUE_BUNGALOW]: 'Butik Otel / Bungalov',
+    [StayType.CAMPING_CARAVAN]: 'Kamp / Karavan',
+    [StayType.HOSTEL_PENSION]: 'Hostel / Pansiyon',
+    [StayType.FRIEND_FAMILY]: 'Arkadaş / Aile Yanı',
+};
+
+export const CURRENCY_SYMBOLS: Record<string, string> = {
+    TRY: '₺',
+    EUR: '€',
+    USD: '$',
+    GBP: '£',
+};

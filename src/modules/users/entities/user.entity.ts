@@ -64,6 +64,15 @@ export class User {
     @Column({ type: 'jsonb', default: [] })
     profile_highlights!: ProfileHighlightItem[];
 
+    @Column({ type: 'varchar', length: 280, nullable: true })
+    bio!: string | null;
+
+    @Column({ type: 'varchar', length: 100, nullable: true })
+    home_city!: string | null;
+
+    @Column({ type: 'varchar', length: 10, nullable: true })
+    home_country_code!: string | null;
+
     @Column({
         type: 'enum',
         enum: SubscriptionTier,
@@ -97,6 +106,12 @@ export class User {
     // Sosyal medya linkleri: { "instagram": "...", "youtube": "..." }
     @Column({ type: 'jsonb', default: {} })
     social_links!: Record<string, string>;
+
+    @Column({ type: 'varchar', length: 3, default: 'TRY' })
+    preferred_currency!: string;
+
+    @Column({ type: 'varchar', length: 10, default: 'DARK' })
+    preferred_theme!: string;
 
     @CreateDateColumn({ type: 'timestamptz' })
     created_at!: Date;

@@ -24,6 +24,14 @@ export class RouteStay {
     @Column({ type: 'varchar', nullable: true })
     region_name!: string | null;
 
+    // Place ID olmadan serbest yazılan tesis/otel adı
+    @Column({ type: 'varchar', length: 150, nullable: true })
+    hotel_name!: string | null;
+
+    // Özel konaklama tipi etiketi (örn. "Sahil Butik Otel")
+    @Column({ type: 'varchar', length: 100, nullable: true })
+    custom_stay_label!: string | null;
+
     // "2 Gece kaldım" (Takvim zorunluluğu yok)
     @Column({ type: 'int', default: 1 })
     nights_count!: number;

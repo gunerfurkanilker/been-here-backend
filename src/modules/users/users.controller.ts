@@ -18,6 +18,30 @@ import {
 import { CurrentUser, Public } from '../../common/decorators';
 import { User } from './entities/user.entity';
 
+export type UserProfileWithRank = User & {
+    rank_label: string;
+};
+
+export type PublicUserProfile = Pick<
+    User,
+    | 'id'
+    | 'username'
+    | 'display_name'
+    | 'avatar_url'
+    | 'avatar_urls'
+    | 'profile_highlights'
+    | 'bio'
+    | 'home_city'
+    | 'home_country_code'
+    | 'global_points'
+    | 'global_rank'
+    | 'onboarding_preferences'
+    | 'social_links'
+    | 'created_at'
+> & {
+    rank_label: string;
+};
+
 @ApiTags('Users')
 @Controller('users')
 export class UsersController {
@@ -41,8 +65,16 @@ export class UsersController {
         summary:
             'Giriş yapmış kullanıcının kendi profil, kota ve rütbe bilgilerini getir',
     })
-    getMe(@CurrentUser() user: User): User {
-        return user;
+    getMe(@CurrentUser() user: User): UserProfileWithRank {
+        return {
+            ...user,
+            bio: user.bio ?? null,
+            home_city: user.home_city ?? null,
+            home_country_code: user.home_country_code ?? null,
+            preferred_currency: user.preferred_currency ?? 'TRY',
+            preferred_theme: user.preferred_theme ?? 'DARK',
+            rank_label: this.usersService.getRankLabel(user.global_rank),
+        };
     }
 
     @ApiBearerAuth('bearer')
@@ -120,7 +152,7 @@ export class UsersController {
     })
     async getPublicProfile(
         @Param('username') username: string,
-    ): Promise<Partial<User>> {
+    ): Promise<PublicUserProfile> {
         const user = await this.usersService.findByUsername(username);
         return {
             id: user.id,
@@ -129,8 +161,12 @@ export class UsersController {
             avatar_url: user.avatar_url,
             avatar_urls: user.avatar_urls,
             profile_highlights: user.profile_highlights,
+            bio: user.bio ?? null,
+            home_city: user.home_city ?? null,
+            home_country_code: user.home_country_code ?? null,
             global_points: user.global_points,
             global_rank: user.global_rank,
+            rank_label: this.usersService.getRankLabel(user.global_rank),
             onboarding_preferences: user.onboarding_preferences,
             social_links: user.social_links,
             created_at: user.created_at,

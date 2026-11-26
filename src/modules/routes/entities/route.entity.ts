@@ -5,7 +5,7 @@ import {
     CreateDateColumn,
     Index,
 } from 'typeorm';
-import { RouteStatus } from '../../../common/enums';
+import { RouteDateMode, RouteStatus } from '../../../common/enums';
 
 @Entity('routes')
 export class Route {
@@ -34,15 +34,30 @@ export class Route {
     @Index()
     status!: RouteStatus;
 
-    // Esnek tarih yapısı: Kesin tarih aralığı veya sadece ay/yıl ("2026-08", "ALL_YEAR")
+    // Esnek tarih yapısı: Tarih modu, kesin tarih aralığı veya esnek dönem ("İlkbahar / Sonbahar", "ALL_YEAR")
+    @Column({
+        type: 'enum',
+        enum: RouteDateMode,
+        default: RouteDateMode.FLEXIBLE,
+    })
+    date_mode!: RouteDateMode;
+
     @Column({ type: 'date', nullable: true })
     start_date!: Date | null;
 
     @Column({ type: 'date', nullable: true })
     end_date!: Date | null;
 
-    @Column({ type: 'varchar', length: 20, nullable: true })
+    @Column({ type: 'varchar', length: 120, nullable: true })
     flexible_period!: string | null;
+
+    @Column({ type: 'varchar', length: 140, nullable: true })
+    date_range_label!: string | null;
+
+    // Yayınlanan/kaydedilen rotanın ana kıtası (Örn: "EUROPE", "ASIA")
+    @Column({ type: 'varchar', length: 30, nullable: true })
+    @Index()
+    continent!: string | null;
 
     // Çoklu ülke ve şehir seçimi (Örn: ["IT"], ["Roma", "Floransa", "Venedik"])
     @Column({ type: 'jsonb', default: [] })
@@ -73,9 +88,18 @@ export class Route {
     @Column({ type: 'jsonb', default: [] })
     dismissed_place_ids!: string[];
 
-    // Hızlı Yayınlama Modalı (Smart Expense) bütçe verileri
+    // Hızlı Yayınlama Modalı (Smart Expense) ve Rota Planlama bütçe verileri
+    @Column({ type: 'boolean', default: true })
+    is_budget_enabled!: boolean;
+
     @Column({ length: 3, default: 'TRY' })
     currency!: string;
+
+    @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+    estimated_min_budget!: number | null;
+
+    @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+    estimated_min_budget_usd!: number | null;
 
     @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
     estimated_total_budget!: number | null;

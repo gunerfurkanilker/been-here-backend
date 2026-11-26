@@ -44,11 +44,33 @@ export class DatabaseInitService implements OnModuleInit {
             `);
 
             // 3. Çoklu dil JSONB GIN indeksi ve Trigram (Fuzzy Search) GIN indeksi
-            await this.dataSource.query(
+            await this.ensureIndex(
                 'CREATE INDEX IF NOT EXISTS "IDX_PLACE_NAME_TRANSLATIONS" ON "places" USING GIN ("name_translations");',
             );
-            await this.dataSource.query(
+            await this.ensureIndex(
                 'CREATE INDEX IF NOT EXISTS "IDX_PLACE_DEFAULT_NAME_TRGM" ON "places" USING GIN (normalize_search_text("default_name") gin_trgm_ops);',
+            );
+
+            // 4. Coğrafya tabloları (geo_continents, geo_regions, geo_countries, geo_cities, geo_districts) GIN & Trigram indeksleri
+            const geoTables = [
+                'geo_continents',
+                'geo_regions',
+                'geo_countries',
+                'geo_cities',
+            ];
+            for (const table of geoTables) {
+                await this.ensureIndex(
+                    `CREATE INDEX IF NOT EXISTS "IDX_${table.toUpperCase()}_NAME_TRANSLATIONS" ON "${table}" USING GIN ("name_translations");`,
+                );
+                await this.ensureIndex(
+                    `CREATE INDEX IF NOT EXISTS "IDX_${table.toUpperCase()}_DEFAULT_NAME_TRGM" ON "${table}" USING GIN (normalize_search_text("default_name") gin_trgm_ops);`,
+                );
+            }
+            await this.ensureIndex(
+                'CREATE INDEX IF NOT EXISTS "IDX_GEO_DISTRICT_NAME_TRANSLATIONS" ON "geo_districts" USING GIN ("name_translations");',
+            );
+            await this.ensureIndex(
+                'CREATE INDEX IF NOT EXISTS "IDX_GEO_DISTRICT_DEFAULT_NAME_TRGM" ON "geo_districts" USING GIN (normalize_search_text("default_name") gin_trgm_ops);',
             );
 
             this.logger.log(
@@ -57,6 +79,18 @@ export class DatabaseInitService implements OnModuleInit {
         } catch (error) {
             this.logger.warn(
                 `Could not verify database extensions/indexes on startup: ${
+                    error instanceof Error ? error.message : String(error)
+                }`,
+            );
+        }
+    }
+
+    private async ensureIndex(sql: string): Promise<void> {
+        try {
+            await this.dataSource.query(sql);
+        } catch (error) {
+            this.logger.warn(
+                `Index creation skipped (${sql}): ${
                     error instanceof Error ? error.message : String(error)
                 }`,
             );

@@ -22,6 +22,7 @@ import { PlacesModule } from './modules/places/places.module';
 import { RoutesModule } from './modules/routes/routes.module';
 import { GamificationModule } from './modules/gamification/gamification.module';
 import { MediaModule } from './modules/media/media.module';
+import { GeographyModule } from './modules/geography/geography.module';
 
 @Module({
     imports: [
@@ -82,6 +83,7 @@ import { MediaModule } from './modules/media/media.module';
         RoutesModule,
         GamificationModule,
         MediaModule,
+        GeographyModule,
     ],
     controllers: [AppController],
     providers: [

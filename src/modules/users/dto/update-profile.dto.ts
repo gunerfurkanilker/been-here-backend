@@ -3,6 +3,7 @@ import {
     ArrayMinSize,
     IsArray,
     IsEnum,
+    IsIn,
     IsObject,
     IsOptional,
     IsString,
@@ -45,6 +46,29 @@ export class UpdateProfileDto {
     @IsOptional()
     @IsObject()
     social_links?: Record<string, string>;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(280)
+    bio?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(100)
+    home_city?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(10)
+    home_country_code?: string;
+
+    @IsOptional()
+    @IsIn(['TRY', 'EUR', 'USD', 'GBP'])
+    preferred_currency?: string;
+
+    @IsOptional()
+    @IsIn(['LIGHT', 'DARK'])
+    preferred_theme?: string;
 }
 
 export class CreateProfileHighlightDto {

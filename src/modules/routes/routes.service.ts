@@ -18,15 +18,27 @@ import { UsersService } from '../users/users.service';
 import { PlacesService } from '../places/places.service';
 import { GamificationService } from '../gamification/gamification.service';
 import { MediaService } from '../media/media.service';
+import { GeographyService } from '../geography/geography.service';
 import {
+    CURRENCY_SYMBOLS,
+    GLOBAL_RANK_LABELS,
     GlobalRank,
     PlaceStatus,
+    RouteDateMode,
     RouteStatus,
+    STAY_TYPE_LABELS_TR,
     VerificationType,
+    normalizeUiCategory,
 } from '../../common/enums';
 import {
+    BASELINE_USD_EXCHANGE_RATES,
+    COUNTRIES_CATALOG,
+    expandCityFilterVariants,
     getContinentCountryMatchers,
+    parseMultiContinentFilter,
     parseMultiCountryFilter,
+    resolveCountryMetadata,
+    resolveRegionCountryMatchers,
 } from '../../common/constants/geography.constants';
 import {
     AnswerRouteQuestionDto,
@@ -49,6 +61,30 @@ import {
     UserRoutesFilterQueryDto,
 } from './dto/routes.dto';
 
+export interface RouteAuthorSummary {
+    id: string;
+    username: string;
+    display_name: string | null;
+    avatar_url: string | null;
+    global_rank: GlobalRank;
+    rank_label: string;
+}
+
+const TURKISH_MONTH_NAMES = [
+    'Ocak',
+    'Şubat',
+    'Mart',
+    'Nisan',
+    'Mayıs',
+    'Haziran',
+    'Temmuz',
+    'Ağustos',
+    'Eylül',
+    'Ekim',
+    'Kasım',
+    'Aralık',
+] as const;
+
 @Injectable()
 export class RoutesService {
     constructor(
@@ -69,6 +105,8 @@ export class RoutesService {
         @Optional()
         @InjectRepository(RouteQuestion)
         private readonly questionRepo?: Repository<RouteQuestion>,
+        @Optional()
+        private readonly geographyService?: GeographyService,
     ) {}
 
     /**
@@ -228,26 +266,336 @@ export class RoutesService {
 
     /**
      * Kullanıcının yerel para birimindeki bütçeyi yaklaşık USD karşılığına dönüştürür (veya doğrudan girilen USD değerini kullanır).
+     * Öncelik sırası: explicitUsd -> GeographyService (DB exchange_rates / baseline) -> BASELINE_USD_EXCHANGE_RATES -> fallback.
      */
-    private resolveBudgetUsd(
+    async resolveBudgetUsd(
         amount: number | null,
         currency: string,
         explicitUsd?: number,
-    ): number | null {
+    ): Promise<number | null> {
         if (explicitUsd !== undefined && explicitUsd !== null) {
             return explicitUsd;
         }
         if (amount === null || amount === undefined) {
             return null;
         }
-        const ratesToUsd: Record<string, number> = {
+
+        const code = (currency ?? 'USD').trim().toUpperCase();
+        if (code === 'USD') {
+            return Number(Number(amount).toFixed(2));
+        }
+
+        let ratePerUsd: number | null = null;
+        if (this.geographyService) {
+            ratePerUsd = await this.geographyService.getRatePerUsd(code);
+        }
+        if (!ratePerUsd || ratePerUsd <= 0) {
+            ratePerUsd =
+                BASELINE_USD_EXCHANGE_RATES[code]?.rate_per_usd ?? null;
+        }
+        if (ratePerUsd && ratePerUsd > 0) {
+            return Number((Number(amount) / ratePerUsd).toFixed(2));
+        }
+
+        const fallbackRatesToUsd: Record<string, number> = {
             USD: 1,
             EUR: 1.08,
             GBP: 1.27,
             TRY: 0.029,
         };
-        const factor = ratesToUsd[currency.toUpperCase()] ?? 0.029;
+        const factor = fallbackRatesToUsd[code] ?? 0.029;
         return Number((Number(amount) * factor).toFixed(2));
+    }
+
+    /**
+     * Para birimi kodunu yerel sembole çevirir (CURRENCY_SYMBOLS -> BASELINE_USD_EXCHANGE_RATES -> ham kod).
+     */
+    private resolveCurrencySymbol(currency?: string | null): string {
+        const raw = currency ?? 'TRY';
+        const currencyKey = raw.trim().toUpperCase();
+        return (
+            CURRENCY_SYMBOLS[currencyKey] ??
+            CURRENCY_SYMBOLS[raw] ??
+            BASELINE_USD_EXCHANGE_RATES[currencyKey]?.symbol ??
+            raw
+        );
+    }
+
+    /**
+     * Ülke listesi veya açık kıta bilgisinden rotanın ana kıtasını çözümler.
+     */
+    resolveRouteContinent(
+        countries?: string[] | null,
+        explicitContinent?: string | null,
+    ): string | null {
+        if (explicitContinent && explicitContinent.trim()) {
+            const parsed = parseMultiContinentFilter(explicitContinent);
+            if (parsed.length > 0) {
+                return parsed[0];
+            }
+            const upper = explicitContinent.trim().toUpperCase();
+            if (upper !== 'GLOBAL') {
+                return upper;
+            }
+        }
+
+        for (const country of countries ?? []) {
+            const meta = resolveCountryMetadata(country);
+            if (meta) {
+                return meta.continent;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Ülke kodlarını/adlarını `COUNTRIES_CATALOG` üzerindeki Türkçe ülke adlarına çevirir.
+     */
+    resolveRouteCountryNames(countries?: string[] | null): string[] {
+        const seen = new Set<string>();
+        const names: string[] = [];
+
+        for (const raw of countries ?? []) {
+            const trimmed = raw?.trim();
+            if (!trimmed) continue;
+            const meta = resolveCountryMetadata(trimmed);
+            const resolved = meta ? meta.name_tr : trimmed;
+            if (!seen.has(resolved)) {
+                seen.add(resolved);
+                names.push(resolved);
+            }
+        }
+
+        return names;
+    }
+
+    private parseDateParts(
+        value?: Date | string | null,
+    ): { year: number; month: number; day: number } | null {
+        if (!value) return null;
+        if (typeof value === 'string') {
+            const isoDateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+            if (isoDateMatch) {
+                return {
+                    year: Number(isoDateMatch[1]),
+                    month: Number(isoDateMatch[2]) - 1,
+                    day: Number(isoDateMatch[3]),
+                };
+            }
+        }
+        const parsed = value instanceof Date ? value : new Date(value);
+        if (Number.isNaN(parsed.getTime())) {
+            return null;
+        }
+        return {
+            year: parsed.getUTCFullYear(),
+            month: parsed.getUTCMonth(),
+            day: parsed.getUTCDate(),
+        };
+    }
+
+    private toUtcDayTimestamp(value?: Date | string | null): number | null {
+        const parts = this.parseDateParts(value);
+        if (!parts) return null;
+        return Date.UTC(parts.year, parts.month, parts.day);
+    }
+
+    /**
+     * Tarih moduna göre başlangıç / bitiş tarih aralığı tutarlılığını doğrular.
+     */
+    private validateRouteDateRange(
+        dateMode: RouteDateMode,
+        startDate?: Date | string | null,
+        endDate?: Date | string | null,
+    ): void {
+        if (startDate && !this.parseDateParts(startDate)) {
+            throw new BadRequestException('Geçersiz başlangıç tarihi.');
+        }
+        if (endDate && !this.parseDateParts(endDate)) {
+            throw new BadRequestException('Geçersiz bitiş tarihi.');
+        }
+
+        const startDay = this.toUtcDayTimestamp(startDate);
+        const endDay = this.toUtcDayTimestamp(endDate);
+
+        if (startDay === null || endDay === null) {
+            return;
+        }
+
+        if (
+            dateMode === RouteDateMode.CUSTOM_RANGE ||
+            dateMode === RouteDateMode.CURRENT_OR_PAST_TRIP
+        ) {
+            if (startDay > endDay) {
+                throw new BadRequestException(
+                    'Başlangıç tarihi bitiş tarihinden sonra olamaz.',
+                );
+            }
+        }
+
+        if (dateMode === RouteDateMode.CURRENT_OR_PAST_TRIP) {
+            const now = new Date();
+            const todayDay = Date.UTC(
+                now.getUTCFullYear(),
+                now.getUTCMonth(),
+                now.getUTCDate(),
+            );
+            if (todayDay < startDay || todayDay > endDay) {
+                throw new BadRequestException(
+                    'Anlık Gezi modu için seçilen tarih aralığı bugünü kapsamalıdır.',
+                );
+            }
+        }
+    }
+
+    /**
+     * `date_range_label` -> `start_date / end_date` -> `flexible_period` sırasıyla okunabilir tarih metni üretir.
+     */
+    formatDateRangeText(
+        route: Pick<
+            Route,
+            'date_range_label' | 'start_date' | 'end_date' | 'flexible_period'
+        > & { date_mode?: RouteDateMode | null },
+    ): string {
+        if (route.date_range_label && route.date_range_label.trim()) {
+            return route.date_range_label.trim();
+        }
+
+        const startParts = this.parseDateParts(route.start_date);
+        const endParts = this.parseDateParts(route.end_date);
+
+        if (startParts && endParts) {
+            const startMonthName = TURKISH_MONTH_NAMES[startParts.month];
+            const endMonthName = TURKISH_MONTH_NAMES[endParts.month];
+            if (
+                startParts.year === endParts.year &&
+                startParts.month === endParts.month &&
+                startParts.day === endParts.day
+            ) {
+                return `${startParts.day} ${startMonthName} ${startParts.year}`;
+            }
+            if (
+                startParts.year === endParts.year &&
+                startParts.month === endParts.month
+            ) {
+                return `${startParts.day} - ${endParts.day} ${startMonthName} ${startParts.year}`;
+            }
+            if (startParts.year === endParts.year) {
+                return `${startParts.day} ${startMonthName} - ${endParts.day} ${endMonthName} ${startParts.year}`;
+            }
+            return `${startParts.day} ${startMonthName} ${startParts.year} - ${endParts.day} ${endMonthName} ${endParts.year}`;
+        }
+
+        if (startParts) {
+            return `${startParts.day} ${TURKISH_MONTH_NAMES[startParts.month]} ${startParts.year}`;
+        }
+        if (endParts) {
+            return `${endParts.day} ${TURKISH_MONTH_NAMES[endParts.month]} ${endParts.year}`;
+        }
+
+        if (route.flexible_period && route.flexible_period.trim()) {
+            return route.flexible_period.trim();
+        }
+
+        switch (route.date_mode) {
+            case RouteDateMode.CURRENT_OR_PAST_TRIP:
+                return 'Şu An / Geçmiş Gezi';
+            case RouteDateMode.UPCOMING_WEEKEND:
+                return 'Bu Hafta Sonu';
+            case RouteDateMode.SEASONS:
+                return 'Mevsimler Esnek';
+            default:
+                return 'Tarih Esnek';
+        }
+    }
+
+    /**
+     * Kullanıcı ID listesi için yazar/soran profil özetlerini null-safe şekilde getirir.
+     * Birim test mock'larında `routeRepo.manager` yoksa boş Map döner.
+     */
+    async resolveAuthorMap(
+        userIds: string[],
+    ): Promise<Map<string, RouteAuthorSummary>> {
+        const uniqueIds = Array.from(new Set(userIds.filter(Boolean)));
+        const authorMap = new Map<string, RouteAuthorSummary>();
+        if (uniqueIds.length === 0) {
+            return authorMap;
+        }
+
+        const userRepo = this.routeRepo.manager?.getRepository(User);
+        if (!userRepo || typeof userRepo.find !== 'function') {
+            return authorMap;
+        }
+
+        const users = await userRepo.find({
+            where: { id: In(uniqueIds) },
+        });
+        for (const u of users ?? []) {
+            authorMap.set(u.id, {
+                id: u.id,
+                username: u.username,
+                display_name: u.display_name ?? null,
+                avatar_url: u.avatar_url ?? null,
+                global_rank: u.global_rank,
+                rank_label: GLOBAL_RANK_LABELS[u.global_rank] ?? u.global_rank,
+            });
+        }
+
+        return authorMap;
+    }
+
+    private async enrichQuestionsWithAsker(
+        questions: RouteQuestion[],
+        preloadedUserMap?: Map<string, RouteAuthorSummary>,
+    ) {
+        if (questions.length === 0) {
+            return [];
+        }
+
+        const userMap =
+            preloadedUserMap ??
+            (await this.resolveAuthorMap(
+                questions.map((q) => q.asker_user_id),
+            ));
+
+        return questions.map((q) => {
+            const asker = userMap.get(q.asker_user_id);
+            return {
+                ...q,
+                asker_username: asker?.username ?? null,
+                asker_display_name: asker?.display_name ?? null,
+            };
+        });
+    }
+
+    private findMatchingCountryCodesForKeyword(keyword: string): string[] {
+        const qLower = keyword
+            .trim()
+            .toLowerCase()
+            .replace(/\u0307/g, '');
+        if (!qLower) return [];
+
+        const codes = new Set<string>();
+        for (const country of COUNTRIES_CATALOG) {
+            const candidates = [
+                country.code,
+                country.name_tr,
+                country.name_en,
+                ...(country.aliases ?? []),
+            ];
+            if (
+                candidates.some((cand) =>
+                    cand
+                        .toLowerCase()
+                        .replace(/\u0307/g, '')
+                        .includes(qLower),
+                )
+            ) {
+                codes.add(country.code.toUpperCase());
+            }
+        }
+        return Array.from(codes);
     }
 
     async createDraftRoute(user: User, dto: CreateRouteDto) {
@@ -261,9 +609,13 @@ export class RoutesService {
             totalMediaCount += urls.length;
         }
 
+        const dateMode = dto.date_mode ?? RouteDateMode.FLEXIBLE;
         const startDate = dto.start_date ? new Date(dto.start_date) : null;
         const endDate = dto.end_date ? new Date(dto.end_date) : null;
+        this.validateRouteDateRange(dateMode, startDate, endDate);
         const currency = dto.currency ?? 'TRY';
+        const countries = dto.countries ?? [];
+        const minBudget = dto.estimated_min_budget ?? null;
         const budget = dto.estimated_total_budget ?? null;
         const adultsCount = dto.adults_count ?? 1;
         const childrenCount = dto.children_count ?? 0;
@@ -274,13 +626,16 @@ export class RoutesService {
             user_id: user.id,
             title: dto.title,
             description: dto.description ?? null,
-            countries: dto.countries ?? [],
+            continent: this.resolveRouteContinent(countries, dto.continent),
+            countries,
             cities: dto.cities ?? [],
             status: RouteStatus.DRAFT,
             was_published: false,
+            date_mode: dateMode,
             start_date: startDate,
             end_date: endDate,
             flexible_period: dto.flexible_period ?? null,
+            date_range_label: dto.date_range_label ?? null,
             adults_count: adultsCount,
             children_count: childrenCount,
             travelers_count: travelersCount,
@@ -291,9 +646,16 @@ export class RoutesService {
             ),
             featured_media_urls: (dto.featured_media_urls ?? []).slice(0, 5),
             dismissed_place_ids: [],
+            is_budget_enabled: dto.is_budget_enabled ?? true,
             currency,
+            estimated_min_budget: minBudget,
+            estimated_min_budget_usd: await this.resolveBudgetUsd(
+                minBudget,
+                currency,
+                dto.estimated_min_budget_usd,
+            ),
             estimated_total_budget: budget,
-            estimated_total_budget_usd: this.resolveBudgetUsd(
+            estimated_total_budget_usd: await this.resolveBudgetUsd(
                 budget,
                 currency,
                 dto.estimated_total_budget_usd,
@@ -341,6 +703,8 @@ export class RoutesService {
                 stay_type: st.stay_type,
                 place_id: st.place_id ?? null,
                 region_name: st.region_name ?? null,
+                hotel_name: st.hotel_name ?? null,
+                custom_stay_label: st.custom_stay_label ?? null,
                 nights_count: st.nights_count ?? 1,
             });
             stays.push(await this.stayRepo.save(stayEntity));
@@ -366,7 +730,18 @@ export class RoutesService {
         if (dto.title !== undefined) route.title = dto.title;
         if (dto.description !== undefined) route.description = dto.description;
         if (dto.countries !== undefined) route.countries = dto.countries;
+        if (dto.continent !== undefined) {
+            route.continent = this.resolveRouteContinent(
+                route.countries,
+                dto.continent,
+            );
+        } else if (dto.countries !== undefined) {
+            route.continent =
+                this.resolveRouteContinent(route.countries) ??
+                (route.countries.length === 0 ? null : route.continent);
+        }
         if (dto.cities !== undefined) route.cities = dto.cities;
+        if (dto.date_mode !== undefined) route.date_mode = dto.date_mode;
         if (dto.start_date !== undefined) {
             route.start_date = dto.start_date ? new Date(dto.start_date) : null;
         }
@@ -375,6 +750,20 @@ export class RoutesService {
         }
         if (dto.flexible_period !== undefined) {
             route.flexible_period = dto.flexible_period;
+        }
+        if (dto.date_range_label !== undefined) {
+            route.date_range_label = dto.date_range_label;
+        }
+        if (
+            dto.date_mode !== undefined ||
+            dto.start_date !== undefined ||
+            dto.end_date !== undefined
+        ) {
+            this.validateRouteDateRange(
+                route.date_mode,
+                route.start_date,
+                route.end_date,
+            );
         }
         if (dto.adults_count !== undefined) {
             route.adults_count = dto.adults_count;
@@ -404,7 +793,24 @@ export class RoutesService {
         if (dto.featured_media_urls !== undefined) {
             route.featured_media_urls = dto.featured_media_urls.slice(0, 5);
         }
+        if (dto.is_budget_enabled !== undefined) {
+            route.is_budget_enabled = dto.is_budget_enabled;
+        }
         if (dto.currency !== undefined) route.currency = dto.currency;
+        if (dto.estimated_min_budget !== undefined) {
+            route.estimated_min_budget = dto.estimated_min_budget;
+        }
+        if (dto.estimated_min_budget_usd !== undefined) {
+            route.estimated_min_budget_usd = dto.estimated_min_budget_usd;
+        } else if (
+            dto.estimated_min_budget !== undefined ||
+            dto.currency !== undefined
+        ) {
+            route.estimated_min_budget_usd = await this.resolveBudgetUsd(
+                route.estimated_min_budget ?? null,
+                route.currency,
+            );
+        }
         if (dto.estimated_total_budget !== undefined) {
             route.estimated_total_budget = dto.estimated_total_budget;
         }
@@ -414,7 +820,7 @@ export class RoutesService {
             dto.estimated_total_budget !== undefined ||
             dto.currency !== undefined
         ) {
-            route.estimated_total_budget_usd = this.resolveBudgetUsd(
+            route.estimated_total_budget_usd = await this.resolveBudgetUsd(
                 route.estimated_total_budget,
                 route.currency,
             );
@@ -703,6 +1109,8 @@ export class RoutesService {
             stay_type: dto.stay_type,
             place_id: dto.place_id ?? null,
             region_name: dto.region_name ?? null,
+            hotel_name: dto.hotel_name ?? null,
+            custom_stay_label: dto.custom_stay_label ?? null,
             nights_count: dto.nights_count ?? 1,
         });
 
@@ -775,8 +1183,36 @@ export class RoutesService {
             );
         }
 
+        if (dto.continent !== undefined) {
+            route.continent = this.resolveRouteContinent(
+                route.countries,
+                dto.continent,
+            );
+        } else if (!route.continent) {
+            route.continent = this.resolveRouteContinent(route.countries);
+        }
+        if (dto.date_mode !== undefined) {
+            route.date_mode = dto.date_mode;
+            this.validateRouteDateRange(
+                route.date_mode,
+                route.start_date,
+                route.end_date,
+            );
+        }
+        if (dto.flexible_period !== undefined) {
+            route.flexible_period = dto.flexible_period;
+        }
+        if (dto.date_range_label !== undefined) {
+            route.date_range_label = dto.date_range_label;
+        }
+        if (dto.is_budget_enabled !== undefined) {
+            route.is_budget_enabled = dto.is_budget_enabled;
+        }
         if (dto.currency) {
             route.currency = dto.currency;
+        }
+        if (dto.estimated_min_budget !== undefined) {
+            route.estimated_min_budget = dto.estimated_min_budget;
         }
         if (dto.travelers_count !== undefined) {
             route.travelers_count = dto.travelers_count;
@@ -814,17 +1250,28 @@ export class RoutesService {
             );
         }
 
-        route.estimated_total_budget_usd = this.resolveBudgetUsd(
+        if (dto.estimated_min_budget_usd !== undefined) {
+            route.estimated_min_budget_usd = dto.estimated_min_budget_usd;
+        } else if (
+            dto.estimated_min_budget !== undefined ||
+            dto.currency !== undefined ||
+            route.estimated_min_budget_usd === null ||
+            route.estimated_min_budget_usd === undefined
+        ) {
+            route.estimated_min_budget_usd = await this.resolveBudgetUsd(
+                route.estimated_min_budget ?? null,
+                route.currency,
+            );
+        }
+
+        route.estimated_total_budget_usd = await this.resolveBudgetUsd(
             route.estimated_total_budget,
             route.currency,
             dto.estimated_total_budget_usd,
         );
 
         // Kullanıcı öne çıkarılan 5 görseli seçtiyse kaydet; seçmediyse duraklardaki ilk 5 fotoğrafı otomatik slider görseli yap
-        if (
-            dto.featured_media_urls &&
-            dto.featured_media_urls.length > 0
-        ) {
+        if (dto.featured_media_urls && dto.featured_media_urls.length > 0) {
             route.featured_media_urls = dto.featured_media_urls.slice(0, 5);
         } else if (
             !route.featured_media_urls ||
@@ -843,6 +1290,8 @@ export class RoutesService {
                     stay_type: st.stay_type,
                     place_id: st.place_id ?? null,
                     region_name: st.region_name ?? null,
+                    hotel_name: st.hotel_name ?? null,
+                    custom_stay_label: st.custom_stay_label ?? null,
                     nights_count: st.nights_count ?? 1,
                 });
                 await this.stayRepo.save(stayEntity);
@@ -1149,33 +1598,51 @@ export class RoutesService {
             }
         }
 
-        const requestedCities = (
-            query.cities
-                ? query.cities
-                      .split(',')
-                      .map((c) => c.trim())
-                      .filter(Boolean)
-                : query.city
-                  ? [query.city.trim()]
-                  : []
-        ).map((c) => c.toLowerCase());
+        const cityFilterInput = [query.cities, query.city].filter(
+            (value): value is string => Boolean(value?.trim()),
+        );
+        const requestedCities = Array.from(
+            new Set(
+                expandCityFilterVariants(cityFilterInput).flatMap((city) => [
+                    city.toLowerCase(),
+                    city.toLocaleLowerCase('tr-TR'),
+                ]),
+            ),
+        );
 
-        // Kıta ve Çoklu Ülke filtrelerini çöz (Anasayfa Kıta > Çoklu Ülke seçimi)
+        // Çoklu Kıta (`continents`), Tekil Kıta (`continent`), Alt Bölge (`regions`) ve Çoklu Ülke (`countries`) filtrelerini çöz
+        const parsedContinents = parseMultiContinentFilter(query.continents);
+        const selectedContinents =
+            parsedContinents.length > 0
+                ? parsedContinents
+                : query.continent && query.continent !== 'GLOBAL'
+                  ? parseMultiContinentFilter(query.continent)
+                  : [];
+
+        const continentCountryCodes = Array.from(
+            new Set(
+                selectedContinents.flatMap(
+                    (c) => getContinentCountryMatchers(c).codes,
+                ),
+            ),
+        );
+        const continentCountryNamesLower = Array.from(
+            new Set(
+                selectedContinents.flatMap(
+                    (c) => getContinentCountryMatchers(c).namesAndCodesLower,
+                ),
+            ),
+        );
+
+        const hasRegionsInput = Boolean(query.regions?.trim());
+        const regionFilter = resolveRegionCountryMatchers(query.regions);
         const multiCountryFilter = parseMultiCountryFilter(query.countries);
-        const continentMatchers =
-            multiCountryFilter.codes.length === 0 &&
-            query.continent &&
-            query.continent !== 'GLOBAL'
-                ? getContinentCountryMatchers(query.continent)
-                : { codes: [], namesAndCodesLower: [] };
-        const effectiveCountryCodes =
-            multiCountryFilter.codes.length > 0
-                ? multiCountryFilter.codes
-                : continentMatchers.codes;
-        const effectiveCountryNamesLower =
-            multiCountryFilter.namesAndCodesLower.length > 0
-                ? multiCountryFilter.namesAndCodesLower
-                : continentMatchers.namesAndCodesLower;
+        const normalizedUiCategory = normalizeUiCategory(query.ui_category);
+        const keyword = query.q?.trim() ?? '';
+        const qPattern = keyword ? `%${keyword}%` : '';
+        const qCountryCodes = keyword
+            ? this.findMatchingCountryCodesForKeyword(keyword)
+            : [];
 
         if (mode === 'PLACES') {
             const qb = this.placeRepo
@@ -1190,11 +1657,32 @@ export class RoutesService {
                 });
             }
 
-            if (effectiveCountryCodes.length > 0) {
-                qb.andWhere(
-                    'UPPER(place.country_code) IN (:...effectiveCountryCodes)',
-                    { effectiveCountryCodes },
-                );
+            if (selectedContinents.length > 0) {
+                if (continentCountryCodes.length > 0) {
+                    qb.andWhere(
+                        'UPPER(place.country_code) IN (:...continentCountryCodes)',
+                        { continentCountryCodes },
+                    );
+                } else {
+                    qb.andWhere('1 = 0');
+                }
+            }
+
+            if (hasRegionsInput) {
+                if (regionFilter.codes.length > 0) {
+                    qb.andWhere(
+                        'UPPER(place.country_code) IN (:...regionCountryCodes)',
+                        { regionCountryCodes: regionFilter.codes },
+                    );
+                } else {
+                    qb.andWhere('1 = 0');
+                }
+            }
+
+            if (multiCountryFilter.codes.length > 0) {
+                qb.andWhere('UPPER(place.country_code) IN (:...countryCodes)', {
+                    countryCodes: multiCountryFilter.codes,
+                });
             }
 
             if (query.lat !== undefined && query.lng !== undefined) {
@@ -1208,19 +1696,15 @@ export class RoutesService {
                 );
             }
 
-            if (requestedCities.length === 1) {
-                qb.andWhere('place.city ILIKE :city', {
-                    city: requestedCities[0],
-                });
-            } else if (requestedCities.length > 1) {
+            if (requestedCities.length > 0) {
                 qb.andWhere('LOWER(place.city) IN (:...requestedCities)', {
                     requestedCities,
                 });
             }
 
-            if (query.ui_category) {
+            if (normalizedUiCategory) {
                 qb.andWhere('place.ui_category = :uiCategory', {
-                    uiCategory: query.ui_category,
+                    uiCategory: normalizedUiCategory,
                 });
             }
 
@@ -1228,6 +1712,27 @@ export class RoutesService {
                 qb.andWhere(`place.community_vibes ? :vibe`, {
                     vibe: query.vibe,
                 });
+            }
+
+            if (keyword) {
+                const placeSearchParts = [
+                    'place.default_name ILIKE :qPattern',
+                    'place.city ILIKE :qPattern',
+                    "COALESCE(place.district, '') ILIKE :qPattern",
+                ];
+                const placeSearchParams: Record<string, unknown> = {
+                    qPattern,
+                };
+                if (qCountryCodes.length > 0) {
+                    placeSearchParts.push(
+                        'UPPER(place.country_code) IN (:...qCountryCodes)',
+                    );
+                    placeSearchParams.qCountryCodes = qCountryCodes;
+                }
+                qb.andWhere(
+                    `(${placeSearchParts.join(' OR ')})`,
+                    placeSearchParams,
+                );
             }
 
             const places = await qb
@@ -1262,6 +1767,12 @@ export class RoutesService {
             });
         }
 
+        if (query.min_budget !== undefined) {
+            qb.andWhere('route.estimated_total_budget >= :minBudget', {
+                minBudget: query.min_budget,
+            });
+        }
+
         if (query.max_budget !== undefined) {
             qb.andWhere('route.estimated_total_budget <= :maxBudget', {
                 maxBudget: query.max_budget,
@@ -1274,47 +1785,110 @@ export class RoutesService {
             });
         }
 
-        if (
-            effectiveCountryCodes.length > 0 ||
+        const needsPlaceJoin =
+            selectedContinents.length > 0 ||
+            hasRegionsInput ||
+            multiCountryFilter.codes.length > 0 ||
             requestedCities.length > 0 ||
-            query.ui_category ||
-            query.vibe ||
-            (query.lat !== undefined && query.lng !== undefined)
-        ) {
-            qb.innerJoin(
-                RouteStop,
-                'stop',
-                'stop.route_id = route.id',
-            ).innerJoin(Place, 'place', 'place.id = stop.place_id');
+            Boolean(normalizedUiCategory) ||
+            Boolean(query.vibe) ||
+            Boolean(keyword) ||
+            (query.lat !== undefined && query.lng !== undefined);
 
-            if (effectiveCountryCodes.length > 0) {
+        if (needsPlaceJoin) {
+            qb.leftJoin(RouteStop, 'stop', 'stop.route_id = route.id').leftJoin(
+                Place,
+                'place',
+                'place.id = stop.place_id',
+            );
+
+            if (selectedContinents.length > 0) {
+                if (continentCountryCodes.length > 0) {
+                    qb.andWhere(
+                        `(UPPER(COALESCE(route.continent, '')) IN (:...selectedContinents) OR (route.continent IS NULL AND (UPPER(place.country_code) IN (:...continentCountryCodes) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(route.countries) AS rc_cont WHERE LOWER(rc_cont) IN (:...continentCountryNamesLower)))))`,
+                        {
+                            selectedContinents,
+                            continentCountryCodes,
+                            continentCountryNamesLower,
+                        },
+                    );
+                } else {
+                    qb.andWhere(
+                        `UPPER(COALESCE(route.continent, '')) IN (:...selectedContinents)`,
+                        { selectedContinents },
+                    );
+                }
+            }
+
+            if (hasRegionsInput) {
+                if (regionFilter.codes.length === 0) {
+                    qb.andWhere('1 = 0');
+                } else {
+                    qb.andWhere(
+                        `(UPPER(place.country_code) IN (:...regionCountryCodes) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(route.countries) AS rc_reg WHERE LOWER(rc_reg) IN (:...regionCountryNamesLower)))`,
+                        {
+                            regionCountryCodes: regionFilter.codes,
+                            regionCountryNamesLower:
+                                regionFilter.namesAndCodesLower,
+                        },
+                    );
+                }
+            }
+
+            if (multiCountryFilter.codes.length > 0) {
                 qb.andWhere(
-                    '(UPPER(place.country_code) IN (:...effectiveCountryCodes) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(route.countries) AS rc WHERE LOWER(rc) IN (:...effectiveCountryNamesLower)))',
+                    `(UPPER(place.country_code) IN (:...countryCodes) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(route.countries) AS rc_country WHERE LOWER(rc_country) IN (:...countryNamesLower)))`,
                     {
-                        effectiveCountryCodes,
-                        effectiveCountryNamesLower,
+                        countryCodes: multiCountryFilter.codes,
+                        countryNamesLower:
+                            multiCountryFilter.namesAndCodesLower,
                     },
                 );
             }
-            if (requestedCities.length === 1) {
-                qb.andWhere('place.city ILIKE :city', {
-                    city: requestedCities[0],
-                });
-            } else if (requestedCities.length > 1) {
-                qb.andWhere('LOWER(place.city) IN (:...requestedCities)', {
-                    requestedCities,
-                });
+
+            if (requestedCities.length > 0) {
+                qb.andWhere(
+                    '(LOWER(place.city) IN (:...requestedCities) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(route.cities) AS rc_city WHERE LOWER(rc_city) IN (:...requestedCities)))',
+                    {
+                        requestedCities,
+                    },
+                );
             }
-            if (query.ui_category) {
+
+            if (normalizedUiCategory) {
                 qb.andWhere('place.ui_category = :uiCategory', {
-                    uiCategory: query.ui_category,
+                    uiCategory: normalizedUiCategory,
                 });
             }
+
             if (query.vibe) {
                 qb.andWhere(`place.community_vibes ? :vibe`, {
                     vibe: query.vibe,
                 });
             }
+
+            if (keyword) {
+                const qParts = [
+                    'route.title ILIKE :qPattern',
+                    "COALESCE(route.description, '') ILIKE :qPattern",
+                    'EXISTS (SELECT 1 FROM jsonb_array_elements_text(route.cities) AS rc_q WHERE rc_q ILIKE :qPattern)',
+                    'EXISTS (SELECT 1 FROM jsonb_array_elements_text(route.countries) AS rco_q WHERE rco_q ILIKE :qPattern)',
+                    'place.default_name ILIKE :qPattern',
+                    'place.city ILIKE :qPattern',
+                ];
+                const qParams: Record<string, unknown> = { qPattern };
+                if (qCountryCodes.length > 0) {
+                    qParts.push(
+                        'UPPER(place.country_code) IN (:...qCountryCodes)',
+                    );
+                    qParts.push(
+                        'EXISTS (SELECT 1 FROM jsonb_array_elements_text(route.countries) AS rco_qc WHERE UPPER(rco_qc) IN (:...qCountryCodes))',
+                    );
+                    qParams.qCountryCodes = qCountryCodes;
+                }
+                qb.andWhere(`(${qParts.join(' OR ')})`, qParams);
+            }
+
             if (query.lat !== undefined && query.lng !== undefined) {
                 qb.andWhere(
                     `ST_DWithin(place.location, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography, :radius)`,
@@ -1335,23 +1909,28 @@ export class RoutesService {
             .take(limit)
             .getMany();
 
+        const authorMap = await this.resolveAuthorMap(
+            routes.map((r) => r.user_id),
+        );
+
         // Anasayfa kartları için her rotanın altında maksimum 7 mekan ismini (tag) hazırla
         // Ayrıca Gezgin Rotaları (exclude_for_route_id) modunda daha önce A gezgininde sağa/sola kaydırılmış
         // ortak mekanları (X, Z) B gezgininin kartında tekrar göstermemek için `unseen_stops` listesini hazırla
         const enrichedFeedRoutes = await Promise.all(
             routes.map(async (r) => {
-                const routeStops = await this.stopRepo.find({
-                    where: { route_id: r.id },
-                    order: { order_index: 'ASC' },
-                });
+                const routeStops =
+                    (await this.stopRepo.find({
+                        where: { route_id: r.id },
+                        order: { order_index: 'ASC' },
+                    })) ?? [];
                 const topPlaceIds = routeStops
                     .slice(0, 7)
                     .map((s) => s.place_id);
                 const places =
                     topPlaceIds.length > 0
-                        ? await this.placeRepo.find({
+                        ? ((await this.placeRepo.find({
                               where: { id: In(topPlaceIds) },
-                          })
+                          })) ?? [])
                         : [];
                 const placeNameMap = new Map(
                     places.map((p) => [p.id, p.default_name]),
@@ -1369,6 +1948,16 @@ export class RoutesService {
 
                 return {
                     ...r,
+                    author: authorMap.get(r.user_id) ?? null,
+                    continent: this.resolveRouteContinent(
+                        r.countries,
+                        r.continent,
+                    ),
+                    country_names: this.resolveRouteCountryNames(r.countries),
+                    date_range_text: this.formatDateRangeText(r),
+                    local_currency_symbol: this.resolveCurrencySymbol(
+                        r.currency,
+                    ),
                     preview_place_names: previewPlaceNames,
                     total_stops_count: routeStops.length,
                     unseen_stops_count: unseenStops.length,
@@ -1427,21 +2016,44 @@ export class RoutesService {
             throw new NotFoundException('Rota bulunamadı.');
         }
 
-        const stops = await this.stopRepo.find({
-            where: { route_id: routeId },
-            order: { order_index: 'ASC' },
-        });
+        const stops =
+            (await this.stopRepo.find({
+                where: { route_id: routeId },
+                order: { order_index: 'ASC' },
+            })) ?? [];
 
-        const stays = await this.stayRepo.find({
-            where: { route_id: routeId },
-        });
+        const stays =
+            (await this.stayRepo.find({
+                where: { route_id: routeId },
+            })) ?? [];
 
-        const placeIds = Array.from(new Set(stops.map((s) => s.place_id)));
+        const rawQuestions = this.questionRepo
+            ? ((await this.questionRepo.find({
+                  where: { route_id: routeId },
+                  order: { created_at: 'DESC' },
+              })) ?? [])
+            : [];
+
+        const placeIds = Array.from(
+            new Set([
+                ...stops.map((s) => s.place_id),
+                ...stays
+                    .map((st) => st.place_id)
+                    .filter((pid): pid is string => Boolean(pid)),
+            ]),
+        );
         const places =
             placeIds.length > 0
-                ? await this.placeRepo.find({ where: { id: In(placeIds) } })
+                ? ((await this.placeRepo.find({
+                      where: { id: In(placeIds) },
+                  })) ?? [])
                 : [];
         const placeMap = new Map(places.map((p) => [p.id, p]));
+
+        const userMap = await this.resolveAuthorMap([
+            route.user_id,
+            ...rawQuestions.map((q) => q.asker_user_id),
+        ]);
 
         // Manifesto 5.1.5: Kapanmış mekanlar, kapalı çalışma günleri ve topluluk saha uyarıları birlikte döner
         const enrichedStops = stops.map((stop) => {
@@ -1457,6 +2069,9 @@ export class RoutesService {
                   };
             return {
                 ...stop,
+                place_name: place?.default_name ?? null,
+                city: place?.city ?? null,
+                ui_category: place?.ui_category ?? null,
                 has_photos: (stop.media_urls?.length ?? 0) > 0,
                 place,
                 closed_badge: warningInfo.status_warning,
@@ -1464,10 +2079,45 @@ export class RoutesService {
             };
         });
 
+        const enrichedStays = stays.map((stay) => {
+            const stayPlace = stay.place_id
+                ? (placeMap.get(stay.place_id) ?? null)
+                : null;
+            const defaultStayLabel =
+                STAY_TYPE_LABELS_TR[stay.stay_type] ?? stay.stay_type;
+            const stayTypeLabel =
+                stay.custom_stay_label?.trim() || defaultStayLabel;
+            const regionOrHotelName =
+                stay.hotel_name?.trim() ||
+                stayPlace?.default_name ||
+                stay.region_name?.trim() ||
+                defaultStayLabel;
+
+            return {
+                ...stay,
+                stay_type_label: stayTypeLabel,
+                region_or_hotel_name: regionOrHotelName,
+            };
+        });
+
+        const enrichedQuestions = await this.enrichQuestionsWithAsker(
+            rawQuestions,
+            userMap,
+        );
+
         return {
             ...route,
+            author: userMap.get(route.user_id) ?? null,
+            continent: this.resolveRouteContinent(
+                route.countries,
+                route.continent,
+            ),
+            country_names: this.resolveRouteCountryNames(route.countries),
+            date_range_text: this.formatDateRangeText(route),
+            local_currency_symbol: this.resolveCurrencySymbol(route.currency),
             stops: enrichedStops,
-            stays,
+            stays: enrichedStays,
+            questions: enrichedQuestions,
         };
     }
 
@@ -1624,11 +2274,15 @@ export class RoutesService {
             order: { created_at: 'DESC' },
         });
 
+        const enrichedQuestions = await this.enrichQuestionsWithAsker(
+            questions ?? [],
+        );
+
         return {
             route_id: route.id,
             is_qa_enabled: route.is_qa_enabled,
-            items: questions,
-            count: questions.length,
+            items: enrichedQuestions,
+            count: enrichedQuestions.length,
         };
     }
 
@@ -1689,10 +2343,12 @@ export class RoutesService {
             return true;
         });
 
+        const enrichedFiltered = await this.enrichQuestionsWithAsker(filtered);
+
         return {
             status: statusFilter,
-            items: filtered,
-            count: filtered.length,
+            items: enrichedFiltered,
+            count: enrichedFiltered.length,
             unanswered_count: allQuestions.filter((q) => !q.answer_text).length,
         };
     }

@@ -20,6 +20,7 @@ import {
     ValidateNested,
 } from 'class-validator';
 import {
+    RouteDateMode,
     RouteStatus,
     StayType,
     VerificationType,
@@ -82,6 +83,16 @@ export class CreateRouteStayInputDto {
     region_name?: string;
 
     @IsOptional()
+    @IsString()
+    @MaxLength(150)
+    hotel_name?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(100)
+    custom_stay_label?: string;
+
+    @IsOptional()
     @IsInt()
     @Min(1)
     nights_count?: number = 1;
@@ -98,6 +109,15 @@ export class CreateRouteDto {
 
     @IsOptional()
     @IsString()
+    @MaxLength(30)
+    continent?: string;
+
+    @IsOptional()
+    @IsEnum(RouteDateMode)
+    date_mode?: RouteDateMode;
+
+    @IsOptional()
+    @IsString()
     start_date?: string;
 
     @IsOptional()
@@ -106,8 +126,13 @@ export class CreateRouteDto {
 
     @IsOptional()
     @IsString()
-    @MaxLength(20)
+    @MaxLength(120)
     flexible_period?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(140)
+    date_range_label?: string;
 
     @IsOptional()
     @IsArray()
@@ -150,9 +175,23 @@ export class CreateRouteDto {
     featured_media_urls?: string[];
 
     @IsOptional()
+    @IsBoolean()
+    is_budget_enabled?: boolean;
+
+    @IsOptional()
     @IsString()
     @MaxLength(3)
     currency?: string = 'TRY';
+
+    @IsOptional()
+    @IsNumber()
+    @Min(0)
+    estimated_min_budget?: number;
+
+    @IsOptional()
+    @IsNumber()
+    @Min(0)
+    estimated_min_budget_usd?: number;
 
     @IsOptional()
     @IsNumber()
@@ -234,6 +273,15 @@ export class UpdateRouteDto {
 
     @IsOptional()
     @IsString()
+    @MaxLength(30)
+    continent?: string;
+
+    @IsOptional()
+    @IsEnum(RouteDateMode)
+    date_mode?: RouteDateMode;
+
+    @IsOptional()
+    @IsString()
     start_date?: string;
 
     @IsOptional()
@@ -242,8 +290,13 @@ export class UpdateRouteDto {
 
     @IsOptional()
     @IsString()
-    @MaxLength(20)
+    @MaxLength(120)
     flexible_period?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(140)
+    date_range_label?: string;
 
     @IsOptional()
     @IsArray()
@@ -286,9 +339,23 @@ export class UpdateRouteDto {
     featured_media_urls?: string[];
 
     @IsOptional()
+    @IsBoolean()
+    is_budget_enabled?: boolean;
+
+    @IsOptional()
     @IsString()
     @MaxLength(3)
     currency?: string;
+
+    @IsOptional()
+    @IsNumber()
+    @Min(0)
+    estimated_min_budget?: number;
+
+    @IsOptional()
+    @IsNumber()
+    @Min(0)
+    estimated_min_budget_usd?: number;
 
     @IsOptional()
     @IsNumber()
@@ -332,8 +399,41 @@ export class PublishRouteStopFeedbackDto {
 export class PublishRouteDto {
     @IsOptional()
     @IsString()
+    @MaxLength(30)
+    continent?: string;
+
+    @IsOptional()
+    @IsEnum(RouteDateMode)
+    date_mode?: RouteDateMode;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(120)
+    flexible_period?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(140)
+    date_range_label?: string;
+
+    @IsOptional()
+    @IsBoolean()
+    is_budget_enabled?: boolean;
+
+    @IsOptional()
+    @IsString()
     @MaxLength(3)
     currency?: string;
+
+    @IsOptional()
+    @IsNumber()
+    @Min(0)
+    estimated_min_budget?: number;
+
+    @IsOptional()
+    @IsNumber()
+    @Min(0)
+    estimated_min_budget_usd?: number;
 
     @IsOptional()
     @IsNumber()
@@ -450,6 +550,27 @@ export class DiscoveryDeckQueryDto {
         | 'OCEANIA' = 'GLOBAL';
 
     /**
+     * Anahtar kelime araması (başlık, açıklama, şehir, ülke, durak mekan adı).
+     */
+    @IsOptional()
+    @IsString()
+    q?: string;
+
+    /**
+     * Virgülle ayrılmış çoklu kıta seçimi (Örn: "EUROPE,ASIA").
+     */
+    @IsOptional()
+    @IsString()
+    continents?: string;
+
+    /**
+     * Virgülle ayrılmış çoklu alt bölge seçimi (Örn: "western_europe,scandinavia").
+     */
+    @IsOptional()
+    @IsString()
+    regions?: string;
+
+    /**
      * Anasayfa akışı için Kıta > Ülke çoklu ülke seçimi (Örn: "Almanya,Fransa,Belçika" veya "DE,FR,BE" veya "ALL").
      */
     @IsOptional()
@@ -468,7 +589,7 @@ export class DiscoveryDeckQueryDto {
     cities?: string;
 
     @IsOptional()
-    @IsIn(['FOOD', 'ACCOMMODATION', 'DESTINATION'])
+    @IsIn(['FOOD', 'ACCOMMODATION', 'DESTINATION', 'ACTIVITY', 'STAY'])
     ui_category?: string;
 
     @IsOptional()
@@ -478,6 +599,12 @@ export class DiscoveryDeckQueryDto {
     @IsOptional()
     @IsString()
     elite_only?: string; // 'true' | 'false'
+
+    @IsOptional()
+    @Type(() => Number)
+    @IsNumber()
+    @Min(0)
+    min_budget?: number;
 
     @IsOptional()
     @Type(() => Number)

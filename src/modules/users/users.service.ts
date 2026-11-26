@@ -17,7 +17,11 @@ import {
     UpdateProfileHighlightDto,
     UpdateSubscriptionDto,
 } from './dto/update-profile.dto';
-import { SubscriptionTier } from '../../common/enums';
+import {
+    GLOBAL_RANK_LABELS,
+    GlobalRank,
+    SubscriptionTier,
+} from '../../common/enums';
 
 export interface AuthUserPayload {
     firebase_uid: string;
@@ -66,6 +70,11 @@ export class UsersService {
             avatar_url: initialAvatar,
             avatar_urls: [initialAvatar],
             profile_highlights: [],
+            bio: null,
+            home_city: null,
+            home_country_code: null,
+            preferred_currency: 'TRY',
+            preferred_theme: 'DARK',
             subscription_tier: payload.default_tier ?? SubscriptionTier.FREE,
             onboarding_preferences: [],
             social_links: {},
@@ -123,16 +132,32 @@ export class UsersService {
             const currentAvatars = Array.isArray(user.avatar_urls)
                 ? user.avatar_urls
                 : [];
-            user.avatar_urls = [
-                user.avatar_url,
-                ...currentAvatars.slice(1, 3),
-            ];
+            user.avatar_urls = [user.avatar_url, ...currentAvatars.slice(1, 3)];
         }
         if (dto.onboarding_preferences !== undefined) {
             user.onboarding_preferences = dto.onboarding_preferences;
         }
         if (dto.social_links !== undefined) {
             user.social_links = dto.social_links;
+        }
+        if (dto.bio !== undefined) {
+            user.bio = dto.bio?.trim() || null;
+        }
+        if (dto.home_city !== undefined) {
+            user.home_city = dto.home_city?.trim() || null;
+        }
+        if (dto.home_country_code !== undefined) {
+            user.home_country_code =
+                dto.home_country_code?.trim().toUpperCase() || null;
+        }
+        if (
+            dto.preferred_currency !== undefined &&
+            dto.preferred_currency !== null
+        ) {
+            user.preferred_currency = dto.preferred_currency;
+        }
+        if (dto.preferred_theme !== undefined && dto.preferred_theme !== null) {
+            user.preferred_theme = dto.preferred_theme;
         }
 
         return this.userRepository.save(user);
@@ -242,5 +267,11 @@ export class UsersService {
             return true;
         }
         return new Date(user.subscription_expires_at).getTime() > Date.now();
+    }
+
+    getRankLabel(rank: GlobalRank): string {
+        return (
+            GLOBAL_RANK_LABELS[rank] ?? GLOBAL_RANK_LABELS[GlobalRank.WANDERER]
+        );
     }
 }

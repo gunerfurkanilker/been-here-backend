@@ -13,17 +13,24 @@ export class GamificationController {
     @Get('geography-tree')
     @ApiOperation({
         summary:
-            'Kıta > Ülke Hiyerarşisi (En çok rota bulunan ülkeler üstte + Ülke Arama) (Public)',
+            'Kıta > Alt Bölge > Ülke > Şehir Hiyerarşisi (En çok rota bulunan ülkeler üstte + Arama + Çoklu Dil) (Public)',
         description:
-            'Hem Ligler (tekil seçim) hem de Anasayfa (çoklu seçim) için Global > Kıta (Avrupa, Asya, Kuzey Amerika, Güney Amerika...) > Ülkeler (Tümü, Almanya, Fransa...) ağacını rota sayılarına göre büyükten küçüğe sıralı döner.',
+            'Hem Ligler (tekil seçim) hem de Anasayfa, Mekan Arama ve Rota Oluşturma (çoklu seçim) için Global > Kıta > Alt Bölge > Ülkeler > Şehirler ağacını rota sayılarına göre büyükten küçüğe sıralı döner.',
     })
     @ApiQuery({
         name: 'q',
         required: false,
-        description: 'Ülke adı veya kodu araması (Örn: Almanya, Tayland)',
+        description:
+            'Ülke, alt bölge, şehir veya kıta araması (Örn: Almanya, Balkanlar, Tayland)',
     })
-    getGeographyTree(@Query('q') q?: string) {
-        return this.gamificationService.getGeographyHierarchy(q);
+    @ApiQuery({
+        name: 'lang',
+        required: false,
+        example: 'tr',
+        description: 'Dil kodu (Örn: tr, en)',
+    })
+    getGeographyTree(@Query('q') q?: string, @Query('lang') lang?: string) {
+        return this.gamificationService.getGeographyHierarchy(q, lang);
     }
 
     @Public()
