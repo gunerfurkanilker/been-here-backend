@@ -4,8 +4,10 @@ import { Public } from '../../common/decorators';
 import {
     GeographyTreeQueryDto,
     ListCitiesQueryDto,
+    ListContinentsQueryDto,
     ListCountriesQueryDto,
     ListDistrictsQueryDto,
+    ListRegionsQueryDto,
     SearchGeographyQueryDto,
 } from './dto/geography.dto';
 import { GeographyService } from './geography.service';
@@ -40,10 +42,30 @@ export class GeographyController {
     }
 
     @Public()
+    @Get('continents')
+    @ApiOperation({
+        summary:
+            'Tüm aktif kıtaları bölge ve ülke sayılarıyla yerelleştirilmiş olarak getir (Public)',
+    })
+    getContinents(@Query() query: ListContinentsQueryDto) {
+        return this.geographyService.getContinents(query);
+    }
+
+    @Public()
+    @Get('regions')
+    @ApiOperation({
+        summary:
+            'Çoklu kıta veya arama sorgusuna göre alt bölgeleri kıta bazında gruplu getir (Public)',
+    })
+    getRegions(@Query() query: ListRegionsQueryDto) {
+        return this.geographyService.getRegions(query);
+    }
+
+    @Public()
     @Get('countries')
     @ApiOperation({
         summary:
-            'Kıtaya veya arama sorgusuna göre ülke listesini getir (Public)',
+            'Çoklu kıta, bölge, arama sorgusu ve opsiyonel şehir bilgisiyle ülke listesini getir (Public)',
     })
     getCountries(@Query() query: ListCountriesQueryDto) {
         return this.geographyService.getCountries(query);
@@ -53,7 +75,7 @@ export class GeographyController {
     @Get('cities')
     @ApiOperation({
         summary:
-            'Ülke koduna veya arama sorgusuna göre şehir listesini getir (Public)',
+            'Çoklu ülke kodu, bölge, kıta veya arama sorgusuna göre şehir listesini getir (Public)',
     })
     getCities(@Query() query: ListCitiesQueryDto) {
         return this.geographyService.getCities(query);

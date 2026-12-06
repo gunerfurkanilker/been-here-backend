@@ -1,35 +1,31 @@
-import {
-    Body,
-    Controller,
-    Delete,
-    Get,
-    Param,
-    Post,
-    Query,
-} from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { PlacesService } from './places.service';
+import { CurrentUser, Public } from '../../common/decorators';
+import { User } from '../users/entities/user.entity';
 import {
-    AddPlaceToListDto,
     AddPlaceVibesDto,
     AddPlaceWarningsDto,
-    CreatePlaceListDto,
     FetchGooglePlacesDto,
     NearbyPlacesQueryDto,
     PlaceRelatedRoutesQueryDto,
     PlacesFeedQueryDto,
     SearchPlacesQueryDto,
 } from './dto/places.dto';
-import { CurrentUser, Public } from '../../common/decorators';
-import { User } from '../users/entities/user.entity';
 import { Place } from './entities/place.entity';
-import { PlaceList } from './entities/place-list.entity';
-import { PlaceListItem } from './entities/place-list-item.entity';
+import { PlacesService } from './places.service';
+import { PlaceAiOverviewService } from './services/place-ai-overview.service';
+import { PlaceGoogleSyncService } from './services/place-google-sync.service';
+import { PlaceRelationsService } from './services/place-relations.service';
 
 @ApiTags('Places')
 @Controller('places')
 export class PlacesController {
-    constructor(private readonly placesService: PlacesService) {}
+    constructor(
+        private readonly placesService: PlacesService,
+        private readonly placeRelationsService: PlaceRelationsService,
+        private readonly placeAiOverviewService: PlaceAiOverviewService,
+        private readonly placeGoogleSyncService: PlaceGoogleSyncService,
+    ) {}
 
     @Public()
     @Get('feed')
@@ -61,83 +57,16 @@ export class PlacesController {
         return this.placesService.searchPlaces(query, user);
     }
 
-    @ApiBearerAuth('bearer')
-    @Get('lists/me')
+    @Public()
+    @Get(':id/ai-overview')
     @ApiOperation({
         summary:
-            'Kullanıcının kişisel mekan listelerini (Flag / Kaydedilenler) ve kota durumunu getir',
+            'Mekan için Gemini AI Bakışı (Önbellekli & Google Search Grounding destekli) (Public)',
         description:
-            'Üye olmayan ziyaretçiler erişemez. Free üyeler en fazla 3 liste (liste başı 10 mekan), Premium üyeler sınırsız liste oluşturabilir.',
+            'Seçilen mekan için istenen dilde (varsayılan tr) kısa özet, öne çıkan başlıklar ve web kaynaklarını döner. İlk üretim sonrasında PostgreSQL JSONB üzerinde önbelleklenir.',
     })
-    getMyPlaceLists(@CurrentUser() user: User) {
-        return this.placesService.getMyPlaceLists(user);
-    }
-
-    @ApiBearerAuth('bearer')
-    @Post('lists')
-    @ApiOperation({
-        summary:
-            'Yeni kişisel mekan listesi oluştur (Varsayılan öneri: "Favori Liste 1", "Favori Liste 2"...)',
-        description:
-            'title boş bırakılırsa otomatik olarak sıradaki "Favori Liste X" adını alır. Free üye için maksimum 3 liste kotası uygulanır.',
-    })
-    createPlaceList(
-        @CurrentUser() user: User,
-        @Body() dto: CreatePlaceListDto,
-    ): Promise<PlaceList> {
-        return this.placesService.createPlaceList(user, dto);
-    }
-
-    @ApiBearerAuth('bearer')
-    @Get('lists/:listId')
-    @ApiOperation({
-        summary:
-            'Belirli bir mekan listesinin içindeki mekanları ve uyarılarını getir',
-    })
-    getPlaceListDetails(
-        @CurrentUser() user: User,
-        @Param('listId') listId: string,
-    ) {
-        return this.placesService.getPlaceListDetails(user, listId);
-    }
-
-    @ApiBearerAuth('bearer')
-    @Post('lists/:listId/items')
-    @ApiOperation({
-        summary:
-            'Seçili listeye mekan ekle / flagle (Free üye kotası: Liste başına maks. 10 mekan)',
-    })
-    addPlaceToList(
-        @CurrentUser() user: User,
-        @Param('listId') listId: string,
-        @Body() dto: AddPlaceToListDto,
-    ): Promise<PlaceListItem> {
-        return this.placesService.addPlaceToList(user, listId, dto);
-    }
-
-    @ApiBearerAuth('bearer')
-    @Delete('lists/:listId/items/:placeId')
-    @ApiOperation({
-        summary: 'Listeden mekanı çıkar (Unflag)',
-    })
-    removePlaceFromList(
-        @CurrentUser() user: User,
-        @Param('listId') listId: string,
-        @Param('placeId') placeId: string,
-    ) {
-        return this.placesService.removePlaceFromList(user, listId, placeId);
-    }
-
-    @ApiBearerAuth('bearer')
-    @Delete('lists/:listId')
-    @ApiOperation({
-        summary: 'Kişisel mekan listesini tamamen sil',
-    })
-    deletePlaceList(
-        @CurrentUser() user: User,
-        @Param('listId') listId: string,
-    ) {
-        return this.placesService.deletePlaceList(user, listId);
+    getPlaceAiOverview(@Param('id') id: string, @Query('lang') lang?: string) {
+        return this.placeAiOverviewService.getPlaceAiOverview(id, lang);
     }
 
     @Public()
@@ -164,7 +93,7 @@ export class PlacesController {
         @Param('id') id: string,
         @Query() query: PlaceRelatedRoutesQueryDto,
     ) {
-        return this.placesService.getPlaceRelatedRoutes(id, query);
+        return this.placeRelationsService.getPlaceRelatedRoutes(id, query);
     }
 
     @Public()
@@ -191,7 +120,7 @@ export class PlacesController {
             'Kullanıcı "Google Maps ile daha fazla gör" butonuna bastığında çalışır. Aynı google_place_id varsa yeni dil çevirisini JSONB içine ekler, yoksa yeni mekan oluşturur.',
     })
     fetchFromGoogle(@Body() dto: FetchGooglePlacesDto): Promise<Place[]> {
-        return this.placesService.fetchAndUpsertFromGoogle(dto);
+        return this.placeGoogleSyncService.fetchAndUpsertFromGoogle(dto);
     }
 
     @ApiBearerAuth('bearer')

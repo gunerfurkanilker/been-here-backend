@@ -36,6 +36,11 @@ export const googlePlacesConfig = registerAs('googlePlaces', () => ({
     lazyRefreshDays: parseInt(process.env.PLACE_LAZY_REFRESH_DAYS ?? '30', 10),
 }));
 
+export const geminiConfig = registerAs('gemini', () => ({
+    apiKey: process.env.GEMINI_API_KEY ?? '',
+    model: process.env.GEMINI_MODEL ?? 'gemini-3.5-flash-lite',
+}));
+
 export const r2Config = registerAs('r2', () => ({
     accountId: process.env.R2_ACCOUNT_ID ?? '',
     accessKeyId: process.env.R2_ACCESS_KEY_ID ?? '',

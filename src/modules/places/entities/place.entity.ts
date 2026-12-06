@@ -15,6 +15,25 @@ export interface PlaceMediaGalleryItem {
     author_display_name?: string | null;
 }
 
+export interface PlaceAiOverviewBullet {
+    title: string;
+    text: string;
+}
+
+export interface PlaceAiOverviewSource {
+    title: string;
+    url: string;
+}
+
+export interface PlaceAiOverviewEntry {
+    summary: string;
+    section_title: string | null;
+    bullets: PlaceAiOverviewBullet[];
+    sources: PlaceAiOverviewSource[];
+    model: string;
+    generated_at: string;
+}
+
 @Entity('places')
 export class Place {
     @PrimaryGeneratedColumn('uuid')
@@ -78,6 +97,10 @@ export class Place {
     @Column({ type: 'int', default: 0 })
     verified_visit_count!: number;
 
+    // Mekanda geçirilecek tahmini ortalama ziyaret süresi (dakika — Günlük Planlama toplam süre hesabı için)
+    @Column({ type: 'int', default: 90 })
+    estimated_duration_minutes!: number;
+
     // Mekan vitrin fotoğraf URL listesi
     @Column({ type: 'jsonb', default: [] })
     photo_urls!: string[];
@@ -121,6 +144,10 @@ export class Place {
     // Google Places API'den dönen ham veri
     @Column({ type: 'jsonb', nullable: true })
     raw_google_payload!: Record<string, unknown> | null;
+
+    // Gemini AI Bakışı (dil bazlı kalıcı önbellek): { "tr": { summary, section_title, bullets, sources, model, generated_at } }
+    @Column({ type: 'jsonb', default: {} })
+    ai_overview_translations!: Record<string, PlaceAiOverviewEntry>;
 
     // 30 Günlük Lazy Refresh kontrolü için son senkronizasyon tarihi
     @Column({ type: 'timestamptz', default: () => 'CURRENT_TIMESTAMP' })

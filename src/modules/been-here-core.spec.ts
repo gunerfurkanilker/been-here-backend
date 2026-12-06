@@ -9,37 +9,37 @@ import {
     VerificationType,
 } from '../common/enums';
 import { GamificationService } from './gamification/gamification.service';
-import { PlacesService } from './places/places.service';
+import { PlaceEnrichmentMapper } from './places/mappers/place-enrichment.mapper';
+import { PlaceListsService } from './places/services/place-lists.service';
 import { MediaService } from './media/media.service';
-import { RoutesService } from './routes/routes.service';
+import { RoutePlanningMapper } from './routes/mappers/route-planning.mapper';
+import { RouteQuotaPolicy } from './routes/policies/route-quota.policy';
+import { RouteEnrichmentService } from './routes/services/route-enrichment.service';
+import { RouteLifecycleService } from './routes/services/route-lifecycle.service';
 import { UsersService } from './users/users.service';
 import { User } from './users/entities/user.entity';
 import { Route } from './routes/entities/route.entity';
 
 describe('Been Here Core Business Rules (TRD & Manifesto)', () => {
-    describe('PlacesService — UI Category Mapping & Status', () => {
-        let placesService: PlacesService;
+    describe('PlaceEnrichmentMapper & PlaceListsService — UI Category Mapping, Status & Quotas', () => {
+        let enrichmentMapper: PlaceEnrichmentMapper;
 
         beforeEach(() => {
-            placesService = new PlacesService(
-                {} as never,
-                new ConfigService(),
-                undefined,
-            );
+            enrichmentMapper = new PlaceEnrichmentMapper();
         });
 
         it('maps Google food, lodging, and destination types to 3 UI categories', () => {
             expect(
-                placesService.mapGoogleTypesToUiCategory(['bakery', 'cafe']),
+                enrichmentMapper.mapGoogleTypesToUiCategory(['bakery', 'cafe']),
             ).toBe(UiCategory.FOOD);
             expect(
-                placesService.mapGoogleTypesToUiCategory([
+                enrichmentMapper.mapGoogleTypesToUiCategory([
                     'campground',
                     'lodging',
                 ]),
             ).toBe(UiCategory.ACCOMMODATION);
             expect(
-                placesService.mapGoogleTypesToUiCategory([
+                enrichmentMapper.mapGoogleTypesToUiCategory([
                     'museum',
                     'point_of_interest',
                 ]),
@@ -48,28 +48,28 @@ describe('Been Here Core Business Rules (TRD & Manifesto)', () => {
 
         it('maps Google businessStatus to Soft-Delete PlaceStatus', () => {
             expect(
-                placesService.mapBusinessStatusToPlaceStatus(
+                enrichmentMapper.mapBusinessStatusToPlaceStatus(
                     'CLOSED_PERMANENTLY',
                 ),
             ).toBe(PlaceStatus.CLOSED_PERMANENTLY);
             expect(
-                placesService.mapBusinessStatusToPlaceStatus(
+                enrichmentMapper.mapBusinessStatusToPlaceStatus(
                     'CLOSED_TEMPORARILY',
                 ),
             ).toBe(PlaceStatus.CLOSED_TEMPORARILY);
             expect(
-                placesService.mapBusinessStatusToPlaceStatus('OPERATIONAL'),
+                enrichmentMapper.mapBusinessStatusToPlaceStatus('OPERATIONAL'),
             ).toBe(PlaceStatus.ACTIVE);
         });
 
         it('parses closed days from weekdayDescriptions and builds warnings for closed status & closed days', () => {
-            const parsed = placesService.parseOpeningHours([
+            const parsed = enrichmentMapper.parseOpeningHours([
                 'Pazartesi: Kapalı',
                 'Salı: 08:30–17:30',
             ]);
             expect(parsed?.closed_days).toEqual(['Pazartesi']);
 
-            const warnings = placesService.buildPlaceWarnings({
+            const warnings = enrichmentMapper.buildPlaceWarnings({
                 default_name: 'İzmir Arkeoloji Müzesi',
                 status: PlaceStatus.CLOSED_TEMPORARILY,
                 opening_hours: parsed,
@@ -106,12 +106,10 @@ describe('Been Here Core Business Rules (TRD & Manifesto)', () => {
             const itemCountMock = jest.fn().mockResolvedValue(10);
             const itemFindOneMock = jest.fn().mockResolvedValue(null);
 
-            const serviceWithLists = new PlacesService(
+            const placeListsService = new PlaceListsService(
                 {
                     findOne: jest.fn().mockResolvedValue({ id: 'place-1' }),
                 } as never,
-                new ConfigService(),
-                undefined,
                 {
                     count: listCountMock,
                     create: listCreateMock,
@@ -125,6 +123,8 @@ describe('Been Here Core Business Rules (TRD & Manifesto)', () => {
                     save: jest.fn((i: unknown) => Promise.resolve(i)),
                 } as never,
                 new UsersService({} as never),
+                new ConfigService(),
+                enrichmentMapper,
             );
 
             const freeUser = {
@@ -134,7 +134,7 @@ describe('Been Here Core Business Rules (TRD & Manifesto)', () => {
             } as User;
 
             // Default naming when title is omitted
-            const createdList = await serviceWithLists.createPlaceList(
+            const createdList = await placeListsService.createPlaceList(
                 freeUser,
                 {},
             );
@@ -143,14 +143,14 @@ describe('Been Here Core Business Rules (TRD & Manifesto)', () => {
             // Free user reaching 3 lists cannot create a 4th
             listCountMock.mockResolvedValueOnce(3);
             await expect(
-                serviceWithLists.createPlaceList(freeUser, {
+                placeListsService.createPlaceList(freeUser, {
                     title: 'Ege Koyları',
                 }),
             ).rejects.toThrow(ForbiddenException);
 
             // Free user reaching 10 items in a list cannot add an 11th
             await expect(
-                serviceWithLists.addPlaceToList(freeUser, 'list-1', {
+                placeListsService.addPlaceToList(freeUser, 'list-1', {
                     place_id: 'place-1',
                 }),
             ).rejects.toThrow(ForbiddenException);
@@ -320,19 +320,14 @@ describe('Been Here Core Business Rules (TRD & Manifesto)', () => {
         });
     });
 
-    describe('RoutesService — 3 + 1 Draft Quota & Max 20 Stops per Route', () => {
+    describe('RouteQuotaPolicy & RouteLifecycleService — 3 + 1 Draft Quota & Max 20 Stops per Route', () => {
         it('allows unpublishing 1 published route into the +1 edit slot and enforces max 20 stops per route for FREE users', async () => {
             const countMock = jest.fn();
             const usersService = new UsersService({} as never);
-            const routesService = new RoutesService(
+            const quotaPolicy = new RouteQuotaPolicy(
                 { count: countMock } as never,
-                {} as never,
-                {} as never,
-                {} as never,
-                new ConfigService(),
                 usersService,
-                {} as never,
-                {} as never,
+                new ConfigService(),
             );
 
             const freeUser = {
@@ -344,7 +339,7 @@ describe('Been Here Core Business Rules (TRD & Manifesto)', () => {
             // 0 existing unpublished-edit drafts -> allowed (+1 slot available)
             countMock.mockResolvedValueOnce(0);
             await expect(
-                routesService.enforceDraftRouteQuota(freeUser, 'UNPUBLISH', {
+                quotaPolicy.enforceDraftRouteQuota(freeUser, 'UNPUBLISH', {
                     id: 'r-pub',
                     status: RouteStatus.PUBLISHED,
                 } as Route),
@@ -353,7 +348,7 @@ describe('Been Here Core Business Rules (TRD & Manifesto)', () => {
             // Already 1 unpublished-edit draft -> blocks a 2nd unpublish
             countMock.mockResolvedValueOnce(1);
             await expect(
-                routesService.enforceDraftRouteQuota(freeUser, 'UNPUBLISH', {
+                quotaPolicy.enforceDraftRouteQuota(freeUser, 'UNPUBLISH', {
                     id: 'r-pub-2',
                     status: RouteStatus.PUBLISHED,
                 } as Route),
@@ -361,10 +356,10 @@ describe('Been Here Core Business Rules (TRD & Manifesto)', () => {
 
             // Max 20 stops per route check
             expect(() =>
-                routesService.enforceRouteStopCountQuota(freeUser, 20),
+                quotaPolicy.enforceRouteStopCountQuota(freeUser, 20),
             ).not.toThrow();
             expect(() =>
-                routesService.enforceRouteStopCountQuota(freeUser, 21),
+                quotaPolicy.enforceRouteStopCountQuota(freeUser, 21),
             ).toThrow(ForbiddenException);
         });
 
@@ -398,21 +393,39 @@ describe('Been Here Core Business Rules (TRD & Manifesto)', () => {
                     })),
                 );
 
+            const routeRepoMock = {
+                findOne: routeFindOneMock,
+                count: jest.fn().mockResolvedValue(1),
+            };
+            const stopRepoMock = {
+                find: stopFindMock,
+            };
+            const configService = new ConfigService();
             const usersService = new UsersService({} as never);
-            const routesService = new RoutesService(
-                {
-                    findOne: routeFindOneMock,
-                    count: jest.fn().mockResolvedValue(1),
-                } as never,
-                {
-                    find: stopFindMock,
-                } as never,
+            const planningMapper = new RoutePlanningMapper();
+            const quotaPolicy = new RouteQuotaPolicy(
+                routeRepoMock as never,
+                usersService,
+                configService,
+            );
+            const enrichmentService = new RouteEnrichmentService(
+                routeRepoMock as never,
+                stopRepoMock as never,
                 {} as never,
                 {} as never,
-                new ConfigService(),
+                planningMapper,
+            );
+            const lifecycleService = new RouteLifecycleService(
+                routeRepoMock as never,
+                stopRepoMock as never,
+                {} as never,
+                configService,
                 usersService,
                 {} as never,
                 {} as never,
+                planningMapper,
+                quotaPolicy,
+                enrichmentService,
             );
 
             const freeUser = {
@@ -423,7 +436,7 @@ describe('Been Here Core Business Rules (TRD & Manifesto)', () => {
 
             // Trying to pull 2 stops into a route that already has 19 stops (19 + 2 = 21 > 20) throws ForbiddenException
             await expect(
-                routesService.forkRoute(freeUser, 'source-route', {
+                lifecycleService.forkRoute(freeUser, 'source-route', {
                     target_route_id: 'target-route',
                     selected_stop_ids: ['src-stop-1', 'src-stop-2'],
                 }),

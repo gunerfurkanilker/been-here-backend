@@ -7,7 +7,11 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
+import {
+    S3Client,
+    PutObjectCommand,
+    GetObjectCommand,
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { randomUUID } from 'crypto';
 import { Route } from '../routes/entities/route.entity';
@@ -22,6 +26,22 @@ import {
 } from './dto/media.dto';
 
 const MAX_ROUTE_COVER_MEDIA = 5;
+const ALLOWED_ROUTE_DOCUMENT_MIME_TYPES = new Set<string>([
+    'application/pdf',
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+]);
+
+export interface PresignedUploadResult {
+    upload_url: string;
+    public_url: string | null;
+    object_key: string;
+    mime_type: string;
+    expires_in_seconds: number;
+    provider: 'CLOUDFLARE_R2' | 'MOCK_R2_DEV';
+    is_private?: true;
+}
 
 @Injectable()
 export class MediaService {
@@ -59,7 +79,10 @@ export class MediaService {
     /**
      * TRD 4.3: Cloudflare R2 Presigned URL üretimi ve Free/Premium medya kotası denetimi
      */
-    async createPresignedUploadUrl(user: User, dto: RequestPresignedUrlDto) {
+    async createPresignedUploadUrl(
+        user: User,
+        dto: RequestPresignedUrlDto,
+    ): Promise<PresignedUploadResult> {
         const isPremium = this.usersService.isPremiumActive(user);
         const requestedCount = dto.requested_count ?? 1;
         const targetType: MediaTargetType = dto.target_type ?? 'ROUTE_STOP';
@@ -68,8 +91,15 @@ export class MediaService {
             throw new BadRequestException('requested_count en az 1 olmalıdır.');
         }
 
-        // 1. MIME Type Kontrolü (Free üye sadece image/webp ve image/jpeg yükleyebilir, video engellenir)
-        if (!isPremium) {
+        // 1. MIME Type Kontrolü
+        if (targetType === 'ROUTE_DOCUMENT') {
+            if (!ALLOWED_ROUTE_DOCUMENT_MIME_TYPES.has(dto.mime_type)) {
+                throw new BadRequestException(
+                    'Seyahat evrakları için yalnızca application/pdf, image/jpeg, image/png veya image/webp formatları yüklenebilir.',
+                );
+            }
+        } else if (!isPremium) {
+            // Free üye diğer hedeflerde sadece image/webp ve image/jpeg yükleyebilir, video engellenir
             if (dto.mime_type.startsWith('video/')) {
                 throw new ForbiddenException(
                     'Ücretsiz üyelikte video yüklenemez. Kısa video yükleme özelliği sadece Premium üyelere açıktır (Upgrade to Premium).',
@@ -84,6 +114,10 @@ export class MediaService {
                     'Ücretsiz üyelikte yalnızca image/webp veya image/jpeg formatında fotoğraf yüklenebilir.',
                 );
             }
+        } else if (dto.mime_type === 'application/pdf') {
+            throw new BadRequestException(
+                'application/pdf formatı yalnızca ROUTE_DOCUMENT hedefi için yüklenebilir.',
+            );
         }
 
         // 2. Durak Başına Fotoğraf ve Rota Başına Durak Kotası Kontrolü (Free: rota başı max 20 durak, durak başı max 3 foto -> doğal max 60 foto)
@@ -141,7 +175,7 @@ export class MediaService {
             }
         }
 
-        // 3. Rota Kapak Görseli (Route.featured_media_urls) Sahiplik ve Maks. 5 Görsel Kontrolü
+        // 3. Rota Kapak Görseli (Route.featured_media_urls) veya Private Seyahat Evrakı (ROUTE_DOCUMENT) Sahiplik Kontrolü
         let verifiedRouteId: string | undefined;
         if (targetType === 'ROUTE_COVER') {
             verifiedRouteId = await this.validateRouteCoverQuota(
@@ -149,6 +183,15 @@ export class MediaService {
                 dto.route_id,
                 requestedCount,
             );
+        } else if (targetType === 'ROUTE_DOCUMENT' && dto.route_id?.trim()) {
+            const trimmedRouteId = dto.route_id.trim();
+            const route = await this.routeRepo.findOne({
+                where: { id: trimmedRouteId, user_id: user.id },
+            });
+            if (!route) {
+                throw new NotFoundException('Rota bulunamadı.');
+            }
+            verifiedRouteId = route.id ?? trimmedRouteId;
         }
 
         const bucketName = this.configService.get<string>(
@@ -171,7 +214,7 @@ export class MediaService {
             ext,
             verifiedRouteId,
         );
-        const publicUrl = `${publicBaseUrl.replace(/\/$/, '')}/${objectKey}`;
+        const isPrivateDocument = targetType === 'ROUTE_DOCUMENT';
 
         if (this.s3Client) {
             const command = new PutObjectCommand({
@@ -184,9 +227,21 @@ export class MediaService {
                 expiresIn,
             });
 
+            if (isPrivateDocument) {
+                return {
+                    upload_url: uploadUrl,
+                    public_url: null,
+                    is_private: true,
+                    object_key: objectKey,
+                    mime_type: dto.mime_type,
+                    expires_in_seconds: expiresIn,
+                    provider: 'CLOUDFLARE_R2',
+                };
+            }
+
             return {
                 upload_url: uploadUrl,
-                public_url: publicUrl,
+                public_url: `${publicBaseUrl.replace(/\/$/, '')}/${objectKey}`,
                 object_key: objectKey,
                 mime_type: dto.mime_type,
                 expires_in_seconds: expiresIn,
@@ -195,14 +250,66 @@ export class MediaService {
         }
 
         // DEV_MOCK_EXTERNAL_SERVICES fallback
+        const mockUploadUrl = `https://mock-r2-upload.beenhere.app/${bucketName}/${objectKey}?expires=${expiresIn}`;
+        if (isPrivateDocument) {
+            return {
+                upload_url: mockUploadUrl,
+                public_url: null,
+                is_private: true,
+                object_key: objectKey,
+                mime_type: dto.mime_type,
+                expires_in_seconds: expiresIn,
+                provider: 'MOCK_R2_DEV',
+            };
+        }
+
         return {
-            upload_url: `https://mock-r2-upload.beenhere.app/${bucketName}/${objectKey}?expires=${expiresIn}`,
-            public_url: publicUrl,
+            upload_url: mockUploadUrl,
+            public_url: `${publicBaseUrl.replace(/\/$/, '')}/${objectKey}`,
             object_key: objectKey,
             mime_type: dto.mime_type,
             expires_in_seconds: expiresIn,
             provider: 'MOCK_R2_DEV',
         };
+    }
+
+    /**
+     * Private R2/S3 nesneleri (örn. ROUTE_DOCUMENT seyahat evrakları) için kısa ömürlü,
+     * yalnızca yetkili sahibine sunulan imzalı indirme URL'i üretir.
+     */
+    async createPresignedDownloadUrl(
+        objectKey: string,
+        expiresInSeconds = 300,
+    ): Promise<string> {
+        const normalizedKey = objectKey.trim().replace(/^\/+/, '');
+        if (!normalizedKey || normalizedKey.includes('..')) {
+            throw new BadRequestException('Geçerli bir objectKey gereklidir.');
+        }
+
+        if (!Number.isFinite(expiresInSeconds) || expiresInSeconds < 1) {
+            throw new BadRequestException(
+                'expiresInSeconds en az 1 saniye olmalıdır.',
+            );
+        }
+
+        const bucketName = this.configService.get<string>(
+            'r2.bucketName',
+            'been-here-media',
+        );
+
+        if (this.s3Client) {
+            const command = new GetObjectCommand({
+                Bucket: bucketName,
+                Key: normalizedKey,
+            });
+
+            return getSignedUrl(this.s3Client, command, {
+                expiresIn: expiresInSeconds,
+            });
+        }
+
+        // DEV_MOCK_EXTERNAL_SERVICES fallback
+        return `https://mock-r2-private.beenhere.app/${bucketName}/${normalizedKey}?signed=1&expires=${expiresInSeconds}`;
     }
 
     /**
@@ -457,6 +564,8 @@ export class MediaService {
                 return `routes/${routeId}/covers/${fileName}`;
             case 'PROFILE_HIGHLIGHT':
                 return `users/${userId}/highlights/${fileName}`;
+            case 'ROUTE_DOCUMENT':
+                return `private/users/${userId}/routes/${routeId ?? 'draft'}/documents/${fileName}`;
             default:
                 return `${targetType.toLowerCase()}/${userId}/${fileName}`;
         }
@@ -468,6 +577,10 @@ export class MediaService {
                 return 'webp';
             case 'image/jpeg':
                 return 'jpg';
+            case 'image/png':
+                return 'png';
+            case 'application/pdf':
+                return 'pdf';
             case 'video/mp4':
                 return 'mp4';
             case 'video/webm':

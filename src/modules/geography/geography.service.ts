@@ -8,10 +8,12 @@ import {
     ContinentCode,
     DEFAULT_CURRENCY,
     SUB_REGIONS_CATALOG,
+    SelectableContinentCode,
     parseMultiContinentFilter,
     resolveCountryCurrency,
     resolveCountryHemisphere,
     resolveCountryMetadata,
+    resolveRegionMetadata,
 } from '../../common/constants/geography.constants';
 import { Hemisphere, PlaceStatus, RouteStatus } from '../../common/enums';
 import { Place } from '../places/entities/place.entity';
@@ -19,8 +21,10 @@ import { Route } from '../routes/entities/route.entity';
 import {
     GeographyTreeQueryDto,
     ListCitiesQueryDto,
+    ListContinentsQueryDto,
     ListCountriesQueryDto,
     ListDistrictsQueryDto,
+    ListRegionsQueryDto,
     SearchGeographyQueryDto,
 } from './dto/geography.dto';
 import { GeoCity } from './entities/geo-city.entity';
@@ -102,6 +106,61 @@ export interface GeographyContinentDto {
     routes_count: number;
     regions: GeographyRegionDto[];
     countries: GeographyCountryDto[];
+}
+
+export interface GeographyContinentSummaryDto {
+    id: string;
+    code: string;
+    name: string;
+    default_name: string;
+    name_translations: Record<string, string>;
+    image_url: string | null;
+    regions_count: number;
+    countries_count: number;
+    places_count: number;
+    routes_count: number;
+}
+
+export interface GeographyEnrichedRegionDto extends GeographyRegionDto {
+    continent_name: string;
+}
+
+export interface GeographyRegionsGroupDto {
+    continent_code: string;
+    continent_name: string;
+    regions: GeographyEnrichedRegionDto[];
+}
+
+export interface GeographyCountryCitySummaryDto {
+    id: string;
+    slug: string;
+    country_code: string;
+    name: string;
+    localized_name: string;
+    default_name: string;
+    name_translations: Record<string, string>;
+    image_url: string | null;
+    is_popular: boolean;
+    places_count: number;
+    routes_count: number;
+}
+
+export interface GeographyListedCountryDto extends Omit<
+    GeographyCountryDto,
+    'cities'
+> {
+    region_ids: string[];
+    region_names: string[];
+    cities?: GeographyCountryCitySummaryDto[];
+}
+
+export interface GeographyCountriesGroupDto {
+    region_id: string;
+    region_code: string;
+    region_name: string;
+    continent_code: string;
+    continent_name: string;
+    countries: GeographyListedCountryDto[];
 }
 
 export interface GeographySearchResultItem {
@@ -586,15 +645,16 @@ export class GeographyService implements OnModuleInit {
                     flag_emoji: catalogCountry?.flag_emoji ?? '🏳️',
                     image_url:
                         sanitizedInputImageUrl ??
-                        this.sanitizeDynamicImageUrl(
-                            catalogCountry?.image_url,
-                        ),
+                        this.sanitizeDynamicImageUrl(catalogCountry?.image_url),
                     display_order: allCountries.length,
                 });
                 countryEntity = await this.countryRepo.save(countryEntity);
             } else {
                 let countryDirty = false;
-                if (rawCountryName && !countryEntity.name_translations?.[lang]) {
+                if (
+                    rawCountryName &&
+                    !countryEntity.name_translations?.[lang]
+                ) {
                     countryEntity.name_translations = {
                         ...(countryEntity.name_translations ?? {}),
                         [lang]: rawCountryName,
@@ -1889,69 +1949,361 @@ export class GeographyService implements OnModuleInit {
     }
 
     /**
-     * Kıta veya arama terimine göre ülke listesini döner.
+     * Tüm aktif kıtaları bölge ve ülke sayılarıyla yerelleştirilmiş olarak döner.
+     */
+    async getContinents(query: ListContinentsQueryDto = {}) {
+        const lang = this.normalizeLang(query.lang);
+        const tree = await this.getGeographyTree({ lang });
+
+        const continents: GeographyContinentSummaryDto[] = tree.continents.map(
+            (continent) => ({
+                id: continent.id,
+                code: continent.code,
+                name: continent.name,
+                default_name: continent.default_name,
+                name_translations: continent.name_translations,
+                image_url: continent.image_url,
+                regions_count: continent.regions.length,
+                countries_count: continent.countries.length,
+                places_count: continent.places_count,
+                routes_count: continent.routes_count,
+            }),
+        );
+
+        return {
+            lang,
+            continents,
+            total: continents.length,
+        };
+    }
+
+    /**
+     * Çoklu kıta filtresi veya arama terimine göre alt bölgeleri kıta bazında gruplu döner.
+     */
+    async getRegions(query: ListRegionsQueryDto = {}) {
+        const lang = this.normalizeLang(query.lang);
+        const searchTerm = this.normalizeSearch(query.q);
+        const continentFilter = this.resolveContinentFilter(query.continents);
+
+        const tree = await this.getGeographyTree({ lang });
+        const allowedContinentSet = continentFilter.hasFilter
+            ? new Set<string>(continentFilter.codes)
+            : null;
+
+        const targetContinents = allowedContinentSet
+            ? tree.continents.filter((c) => allowedContinentSet.has(c.code))
+            : tree.continents;
+
+        const grouped: GeographyRegionsGroupDto[] = [];
+        const regions: GeographyEnrichedRegionDto[] = [];
+
+        for (const continent of targetContinents) {
+            const matchedRegions = continent.regions
+                .filter(
+                    (region) =>
+                        !searchTerm ||
+                        this.matchesSearchTerm(
+                            searchTerm,
+                            region.code,
+                            region.default_name,
+                            region.name_translations,
+                        ),
+                )
+                .map<GeographyEnrichedRegionDto>((region) => ({
+                    ...region,
+                    continent_code: continent.code,
+                    continent_name: continent.name,
+                }));
+
+            if (matchedRegions.length > 0) {
+                grouped.push({
+                    continent_code: continent.code,
+                    continent_name: continent.name,
+                    regions: matchedRegions,
+                });
+                regions.push(...matchedRegions);
+            }
+        }
+
+        return {
+            lang,
+            continents_filter: continentFilter.codes,
+            regions,
+            grouped,
+            total: regions.length,
+        };
+    }
+
+    /**
+     * Tekil/çoklu kıta, çoklu bölge, arama terimi ve opsiyonel şehir dahil etme seçeneğiyle ülke listesini döner.
      */
     async getCountries(query: ListCountriesQueryDto = {}) {
         const lang = this.normalizeLang(query.lang);
         const searchTerm = this.normalizeSearch(query.q);
-        const targetContinents = query.continent
-            ? parseMultiContinentFilter(query.continent)
-            : [];
+        const includeCities = query.include_cities === 'true';
+        const continentFilter = this.resolveContinentFilter([
+            query.continent,
+            query.continents,
+        ]);
 
-        const tree = await this.getGeographyTree({
-            lang,
-            q: query.q,
-        });
+        const tree = await this.getGeographyTree({ lang });
 
-        let countries = tree.continents.flatMap((c) => c.countries);
-        if (targetContinents.length > 0) {
-            const continentSet = new Set<string>(targetContinents);
-            countries = countries.filter((c) =>
-                continentSet.has(c.continent_code),
+        const continentNameByCode = new Map<string, string>(
+            tree.continents.map((c) => [c.code, c.name]),
+        );
+
+        const allRegions: GeographyEnrichedRegionDto[] =
+            tree.continents.flatMap((continent) =>
+                continent.regions.map((region) => ({
+                    ...region,
+                    continent_code: continent.code,
+                    continent_name: continent.name,
+                })),
             );
+
+        const countryRegionsMap = new Map<
+            string,
+            GeographyEnrichedRegionDto[]
+        >();
+        for (const region of allRegions) {
+            for (const countryCode of region.country_codes) {
+                const list = countryRegionsMap.get(countryCode) ?? [];
+                if (!list.some((existing) => existing.code === region.code)) {
+                    list.push(region);
+                    countryRegionsMap.set(countryCode, list);
+                }
+            }
         }
 
-        if (searchTerm) {
-            countries = countries.filter(
-                (c) =>
-                    this.matchesCountrySearch(searchTerm, c) ||
-                    c.cities.some((city) =>
+        const regionFilter = this.resolveRegionFilter(
+            query.regions,
+            allRegions,
+        );
+        const allowedContinentSet = continentFilter.hasFilter
+            ? new Set<string>(continentFilter.codes)
+            : null;
+
+        const selectedRegions = regionFilter.hasFilter
+            ? regionFilter.regions.filter(
+                  (region) =>
+                      !allowedContinentSet ||
+                      allowedContinentSet.has(region.continent_code),
+              )
+            : [];
+
+        const allowedRegionCountryCodes = regionFilter.hasFilter
+            ? new Set<string>(selectedRegions.flatMap((r) => r.country_codes))
+            : null;
+
+        const allTreeCountries = tree.continents.flatMap((c) => c.countries);
+        const listedCountries: GeographyListedCountryDto[] = [];
+
+        for (const country of allTreeCountries) {
+            if (
+                allowedContinentSet &&
+                !allowedContinentSet.has(country.continent_code)
+            ) {
+                continue;
+            }
+            if (
+                allowedRegionCountryCodes &&
+                !allowedRegionCountryCodes.has(country.code)
+            ) {
+                continue;
+            }
+
+            const countryMatches =
+                !searchTerm || this.matchesCountrySearch(searchTerm, country);
+
+            let matchedCities: GeographyCityDto[] = [];
+            if (includeCities) {
+                if (!searchTerm || countryMatches) {
+                    matchedCities = country.cities;
+                } else {
+                    matchedCities = country.cities.filter((city) =>
                         this.matchesSearchTerm(
                             searchTerm,
                             city.slug,
                             city.default_name,
                             city.name_translations,
                         ),
-                    ),
+                    );
+                }
+            }
+
+            if (searchTerm) {
+                if (includeCities) {
+                    if (!countryMatches && matchedCities.length === 0) {
+                        continue;
+                    }
+                } else if (!countryMatches) {
+                    continue;
+                }
+            }
+
+            const countryRegions = countryRegionsMap.get(country.code) ?? [];
+            const { cities: rawCities, ...countryBase } = country;
+            void rawCities;
+
+            const listedCountry: GeographyListedCountryDto = {
+                ...countryBase,
+                region_ids: countryRegions.map((r) => r.code),
+                region_names: countryRegions.map((r) => r.name),
+            };
+
+            if (includeCities) {
+                listedCountry.cities = matchedCities.map((city) => ({
+                    id: city.id,
+                    slug: city.slug,
+                    country_code: city.country_code,
+                    name: city.name,
+                    localized_name: city.name,
+                    default_name: city.default_name,
+                    name_translations: city.name_translations,
+                    image_url: city.image_url,
+                    is_popular: city.is_popular,
+                    places_count: city.places_count,
+                    routes_count: city.routes_count,
+                }));
+            }
+
+            listedCountries.push(listedCountry);
+        }
+
+        const regionsForGrouping = regionFilter.hasFilter
+            ? selectedRegions
+            : allRegions.filter(
+                  (region) =>
+                      !allowedContinentSet ||
+                      allowedContinentSet.has(region.continent_code),
+              );
+
+        const grouped: GeographyCountriesGroupDto[] = [];
+        const groupedCountryCodes = new Set<string>();
+
+        for (const region of regionsForGrouping) {
+            const memberSet = new Set<string>(region.country_codes);
+            const regionCountries = listedCountries.filter((country) =>
+                memberSet.has(country.code),
             );
+            if (regionCountries.length === 0) {
+                continue;
+            }
+            for (const c of regionCountries) {
+                groupedCountryCodes.add(c.code);
+            }
+            grouped.push({
+                region_id: region.id,
+                region_code: region.code,
+                region_name: region.name,
+                continent_code: region.continent_code,
+                continent_name: region.continent_name,
+                countries: regionCountries,
+            });
+        }
+
+        if (!regionFilter.hasFilter) {
+            const ungroupedByContinent = new Map<
+                string,
+                GeographyListedCountryDto[]
+            >();
+            for (const country of listedCountries) {
+                if (groupedCountryCodes.has(country.code)) {
+                    continue;
+                }
+                const list =
+                    ungroupedByContinent.get(country.continent_code) ?? [];
+                list.push(country);
+                ungroupedByContinent.set(country.continent_code, list);
+            }
+
+            for (const [
+                continentCode,
+                continentCountries,
+            ] of ungroupedByContinent.entries()) {
+                const continentName =
+                    continentNameByCode.get(continentCode) ?? continentCode;
+                const fallbackRegionCode = `other_${continentCode.toLowerCase()}`;
+                grouped.push({
+                    region_id: fallbackRegionCode,
+                    region_code: fallbackRegionCode,
+                    region_name:
+                        lang === 'en'
+                            ? `Other (${continentName})`
+                            : `Diğer (${continentName})`,
+                    continent_code: continentCode,
+                    continent_name: continentName,
+                    countries: continentCountries,
+                });
+            }
         }
 
         return {
             lang,
-            countries,
+            countries: listedCountries,
+            grouped,
+            total: listedCountries.length,
         };
     }
 
     /**
-     * Ülke kodu veya arama terimine göre şehir listesini döner.
+     * Tekil/çoklu ülke kodu, çoklu bölge, çoklu kıta veya arama terimine göre şehir listesini döner.
      */
     async getCities(query: ListCitiesQueryDto = {}) {
         const lang = this.normalizeLang(query.lang);
         const searchTerm = this.normalizeSearch(query.q);
-        const resolvedCountryCode = query.country_code
-            ? (resolveCountryMetadata(query.country_code)?.code ??
-              query.country_code.trim().toUpperCase())
-            : null;
+        const rawCountryTokens = this.splitCommaTokens([
+            query.country_code,
+            query.country_codes,
+        ]);
+        const targetCountryCodes =
+            rawCountryTokens.length > 0
+                ? new Set<string>(
+                      rawCountryTokens.map(
+                          (token) =>
+                              resolveCountryMetadata(token)?.code ??
+                              token.trim().toUpperCase(),
+                      ),
+                  )
+                : null;
+        const continentFilter = this.resolveContinentFilter(query.continents);
 
         const tree = await this.getGeographyTree({ lang });
+        const allRegions: GeographyEnrichedRegionDto[] =
+            tree.continents.flatMap((continent) =>
+                continent.regions.map((region) => ({
+                    ...region,
+                    continent_code: continent.code,
+                    continent_name: continent.name,
+                })),
+            );
+        const regionFilter = this.resolveRegionFilter(
+            query.regions,
+            allRegions,
+        );
+
         let countries = tree.continents.flatMap((c) => c.countries);
-        if (resolvedCountryCode) {
-            countries = countries.filter((c) => c.code === resolvedCountryCode);
+        if (continentFilter.hasFilter) {
+            const continentSet = new Set<string>(continentFilter.codes);
+            countries = countries.filter((c) =>
+                continentSet.has(c.continent_code),
+            );
+        }
+        if (regionFilter.hasFilter) {
+            const regionCountryCodes = new Set<string>(
+                regionFilter.regions.flatMap((r) => r.country_codes),
+            );
+            countries = countries.filter((c) => regionCountryCodes.has(c.code));
+        }
+        if (targetCountryCodes) {
+            countries = countries.filter((c) => targetCountryCodes.has(c.code));
         }
 
         let cities = countries.flatMap((c) =>
             c.cities.map((city) => ({
                 ...city,
+                localized_name: city.name,
+                country_code: c.code,
                 country_name: c.name,
                 flag_emoji: c.flag_emoji,
                 continent_code: c.continent_code,
@@ -1972,6 +2324,108 @@ export class GeographyService implements OnModuleInit {
         return {
             lang,
             cities,
+            total: cities.length,
+        };
+    }
+
+    private splitCommaTokens(
+        input?: string | Array<string | undefined | null>,
+    ): string[] {
+        if (!input) return [];
+        const rawItems = Array.isArray(input) ? input : [input];
+        return rawItems
+            .filter((item): item is string => typeof item === 'string')
+            .flatMap((item) => item.split(','))
+            .map((token) => token.trim())
+            .filter((token) => {
+                const norm = this.normalizeSearch(token);
+                return Boolean(norm) && norm !== 'all' && norm !== 'tumu';
+            });
+    }
+
+    private resolveContinentFilter(
+        input?: string | Array<string | undefined | null>,
+    ): { hasFilter: boolean; codes: SelectableContinentCode[] } {
+        const tokens = this.splitCommaTokens(input).filter(
+            (token) => this.normalizeSearch(token) !== 'global',
+        );
+        if (tokens.length === 0) {
+            return { hasFilter: false, codes: [] };
+        }
+
+        const resolved = new Set<SelectableContinentCode>(
+            parseMultiContinentFilter(tokens),
+        );
+
+        for (const token of tokens) {
+            const norm = this.normalizeSearch(token);
+            if (!norm) continue;
+            for (const code of Object.keys(
+                CONTINENT_LABELS,
+            ) as ContinentCode[]) {
+                if (code === 'GLOBAL') continue;
+                const meta = CONTINENT_LABELS[code];
+                if (
+                    this.normalizeSearch(code) === norm ||
+                    this.normalizeSearch(meta.name_tr) === norm ||
+                    this.normalizeSearch(meta.name_en) === norm
+                ) {
+                    resolved.add(code);
+                    break;
+                }
+            }
+        }
+
+        return {
+            hasFilter: true,
+            codes: Array.from(resolved),
+        };
+    }
+
+    private resolveRegionFilter(
+        rawRegions: string | undefined,
+        allRegions: GeographyEnrichedRegionDto[],
+    ): {
+        hasFilter: boolean;
+        regions: GeographyEnrichedRegionDto[];
+    } {
+        const tokens = this.splitCommaTokens(rawRegions);
+        if (tokens.length === 0) {
+            return { hasFilter: false, regions: allRegions };
+        }
+
+        const matched: GeographyEnrichedRegionDto[] = [];
+        const seenCodes = new Set<string>();
+
+        for (const token of tokens) {
+            const normToken = this.normalizeSearch(token);
+            const catalogRegion = resolveRegionMetadata(token);
+
+            for (const region of allRegions) {
+                if (seenCodes.has(region.code)) {
+                    continue;
+                }
+                const matchesCatalog =
+                    Boolean(catalogRegion) && region.code === catalogRegion!.id;
+                const matchesDirect =
+                    this.normalizeSearch(region.code) === normToken ||
+                    this.normalizeSearch(region.id) === normToken ||
+                    this.normalizeSearch(region.uuid) === normToken ||
+                    this.normalizeSearch(region.default_name) === normToken ||
+                    Object.values(region.name_translations ?? {}).some(
+                        (val) => this.normalizeSearch(val) === normToken,
+                    );
+
+                if (matchesCatalog || matchesDirect) {
+                    seenCodes.add(region.code);
+                    matched.push(region);
+                }
+            }
+        }
+
+        return {
+            hasFilter: true,
+            regions: matched,
         };
     }
 

@@ -11,7 +11,12 @@ import {
 } from 'class-validator';
 
 export type MediaTargetType =
-    'ROUTE_STOP' | 'MEMORY' | 'AVATAR' | 'ROUTE_COVER' | 'PROFILE_HIGHLIGHT';
+    | 'ROUTE_STOP'
+    | 'MEMORY'
+    | 'AVATAR'
+    | 'ROUTE_COVER'
+    | 'PROFILE_HIGHLIGHT'
+    | 'ROUTE_DOCUMENT';
 
 export class RequestPresignedUrlDto {
     @IsString()
@@ -21,6 +26,8 @@ export class RequestPresignedUrlDto {
     @IsIn([
         'image/webp',
         'image/jpeg',
+        'image/png',
+        'application/pdf',
         'video/mp4',
         'video/webm',
         'video/quicktime',
@@ -34,6 +41,7 @@ export class RequestPresignedUrlDto {
         'AVATAR',
         'ROUTE_COVER',
         'PROFILE_HIGHLIGHT',
+        'ROUTE_DOCUMENT',
     ])
     target_type?: MediaTargetType = 'ROUTE_STOP';
 

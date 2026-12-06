@@ -60,6 +60,43 @@ export enum Hemisphere {
     SOUTHERN = 'SOUTHERN',
 }
 
+export enum RoutePlanningMode {
+    DAILY = 'DAILY',
+    FLEXIBLE = 'FLEXIBLE',
+}
+
+export enum RouteSeason {
+    SUMMER = 'SUMMER',
+    SPRING = 'SPRING',
+    AUTUMN = 'AUTUMN',
+    WINTER = 'WINTER',
+}
+
+export enum RouteDeckSourceMode {
+    ORIGINAL_ROUTE = 'ORIGINAL_ROUTE',
+    TRAVELER_ROUTES = 'TRAVELER_ROUTES',
+}
+
+export enum RouteAccommodationType {
+    HOTEL = 'HOTEL',
+    BOUTIQUE_HOTEL = 'BOUTIQUE_HOTEL',
+    HOSTEL = 'HOSTEL',
+    BUNGALOW = 'BUNGALOW',
+    APARTMENT_VILLA = 'APARTMENT_VILLA',
+    CAMPING_CARAVAN = 'CAMPING_CARAVAN',
+    FRIEND_FAMILY = 'FRIEND_FAMILY',
+}
+
+export enum RouteTransportType {
+    RENTAL_CAR = 'RENTAL_CAR',
+    PUBLIC_TRANSIT = 'PUBLIC_TRANSIT',
+    PERSONAL_VEHICLE = 'PERSONAL_VEHICLE',
+    FLIGHT = 'FLIGHT',
+    TRAIN_BUS = 'TRAIN_BUS',
+    TAXI_TRANSFER = 'TAXI_TRANSFER',
+    WALKING_BIKE = 'WALKING_BIKE',
+}
+
 const UI_CATEGORY_NORMALIZATION_MAP = new Map<string, UiCategory>([
     ['FOOD', UiCategory.FOOD],
     ['ACCOMMODATION', UiCategory.ACCOMMODATION],
@@ -96,6 +133,32 @@ export const STAY_TYPE_LABELS_TR: Record<StayType, string> = {
     [StayType.CAMPING_CARAVAN]: 'Kamp / Karavan',
     [StayType.HOSTEL_PENSION]: 'Hostel / Pansiyon',
     [StayType.FRIEND_FAMILY]: 'Arkadaş / Aile Yanı',
+};
+
+export const ROUTE_ACCOMMODATION_TYPE_LABELS_TR: Record<
+    RouteAccommodationType,
+    string
+> = {
+    [RouteAccommodationType.HOTEL]: 'Otel',
+    [RouteAccommodationType.BOUTIQUE_HOTEL]: 'Butik Otel',
+    [RouteAccommodationType.HOSTEL]: 'Hostel',
+    [RouteAccommodationType.BUNGALOW]: 'Bungalov',
+    [RouteAccommodationType.APARTMENT_VILLA]: 'Apart / Villa',
+    [RouteAccommodationType.CAMPING_CARAVAN]: 'Kamp / Karavan',
+    [RouteAccommodationType.FRIEND_FAMILY]: 'Arkadaş / Aile Yanı',
+};
+
+export const ROUTE_TRANSPORT_TYPE_LABELS_TR: Record<
+    RouteTransportType,
+    string
+> = {
+    [RouteTransportType.RENTAL_CAR]: 'Kiralık Araç',
+    [RouteTransportType.PUBLIC_TRANSIT]: 'Toplu Taşıma',
+    [RouteTransportType.PERSONAL_VEHICLE]: 'Şahsi Araç',
+    [RouteTransportType.FLIGHT]: 'Uçak',
+    [RouteTransportType.TRAIN_BUS]: 'Tren / Otobüs',
+    [RouteTransportType.TAXI_TRANSFER]: 'Taksi / Transfer',
+    [RouteTransportType.WALKING_BIKE]: 'Yürüyüş / Bisiklet',
 };
 
 export const CURRENCY_SYMBOLS: Record<string, string> = {

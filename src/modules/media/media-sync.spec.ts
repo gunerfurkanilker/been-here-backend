@@ -1,3 +1,5 @@
+import { GetObjectCommand } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {
     BadRequestException,
     ForbiddenException,
@@ -11,6 +13,10 @@ import { User } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
 import { RequestPresignedUrlDto } from './dto/media.dto';
 import { MediaService } from './media.service';
+
+jest.mock('@aws-sdk/s3-request-presigner', () => ({
+    getSignedUrl: jest.fn(),
+}));
 
 describe('MediaService & DTO — Route Cover & Profile Highlight Sync', () => {
     let mediaService: MediaService;
@@ -87,6 +93,22 @@ describe('MediaService & DTO — Route Cover & Profile Highlight Sync', () => {
             const errors = await validate(dto);
             expect(errors.length).toBeGreaterThan(0);
             expect(errors[0].property).toBe('target_type');
+        });
+
+        it('accepts ROUTE_DOCUMENT with application/pdf and image/png MIME types', async () => {
+            const pdfDto = plainToInstance(RequestPresignedUrlDto, {
+                file_name: 'boarding-pass.pdf',
+                mime_type: 'application/pdf',
+                target_type: 'ROUTE_DOCUMENT',
+            });
+            expect(await validate(pdfDto)).toHaveLength(0);
+
+            const pngDto = plainToInstance(RequestPresignedUrlDto, {
+                file_name: 'hotel-voucher.png',
+                mime_type: 'image/png',
+                target_type: 'ROUTE_DOCUMENT',
+            });
+            expect(await validate(pngDto)).toHaveLength(0);
         });
     });
 
@@ -390,6 +412,309 @@ describe('MediaService & DTO — Route Cover & Profile Highlight Sync', () => {
             expect(avatarRes.object_key).toMatch(
                 new RegExp(`^avatar/${freeUser.id}/[0-9a-f-]+\\.webp$`),
             );
+            expect(avatarRes.public_url).toBe(
+                `https://media.beenhere.app/${avatarRes.object_key}`,
+            );
+            expect(avatarRes.is_private).toBeUndefined();
+        });
+    });
+
+    describe('ROUTE_DOCUMENT (Private Travel Documents)', () => {
+        const routeId = '44444444-4444-4444-8444-444444444444';
+
+        it('allows FREE users to upload application/pdf and image/png under private draft prefix with is_private: true and public_url: null', async () => {
+            const pdfRes = await mediaService.createPresignedUploadUrl(
+                freeUser,
+                {
+                    file_name: 'flight-ticket.pdf',
+                    mime_type: 'application/pdf',
+                    target_type: 'ROUTE_DOCUMENT',
+                },
+            );
+
+            expect(pdfRes.object_key).toMatch(
+                new RegExp(
+                    `^private/users/${freeUser.id}/routes/draft/documents/[0-9a-f-]+\\.pdf$`,
+                ),
+            );
+            expect(pdfRes.is_private).toBe(true);
+            expect(pdfRes.public_url).toBeNull();
+            expect(pdfRes.upload_url).toContain(pdfRes.object_key);
+            expect(pdfRes.mime_type).toBe('application/pdf');
+
+            const pngRes = await mediaService.createPresignedUploadUrl(
+                freeUser,
+                {
+                    file_name: 'hotel-booking.png',
+                    mime_type: 'image/png',
+                    target_type: 'ROUTE_DOCUMENT',
+                },
+            );
+
+            expect(pngRes.object_key).toMatch(
+                new RegExp(
+                    `^private/users/${freeUser.id}/routes/draft/documents/[0-9a-f-]+\\.png$`,
+                ),
+            );
+            expect(pngRes.is_private).toBe(true);
+            expect(pngRes.public_url).toBeNull();
+            expect(pngRes.upload_url).toContain(pngRes.object_key);
+            expect(pngRes.mime_type).toBe('image/png');
+        });
+
+        it('allows PREMIUM users to upload application/pdf and image/png bound to an owned route', async () => {
+            routeFindOneMock.mockResolvedValueOnce({
+                id: routeId,
+                user_id: premiumUser.id,
+            });
+
+            const pdfRes = await mediaService.createPresignedUploadUrl(
+                premiumUser,
+                {
+                    file_name: 'train-pass.pdf',
+                    mime_type: 'application/pdf',
+                    target_type: 'ROUTE_DOCUMENT',
+                    route_id: routeId,
+                },
+            );
+
+            expect(routeFindOneMock).toHaveBeenCalledWith({
+                where: { id: routeId, user_id: premiumUser.id },
+            });
+            expect(pdfRes.object_key).toMatch(
+                new RegExp(
+                    `^private/users/${premiumUser.id}/routes/${routeId}/documents/[0-9a-f-]+\\.pdf$`,
+                ),
+            );
+            expect(pdfRes.is_private).toBe(true);
+            expect(pdfRes.public_url).toBeNull();
+
+            routeFindOneMock.mockResolvedValueOnce({
+                id: routeId,
+                user_id: premiumUser.id,
+            });
+
+            const pngRes = await mediaService.createPresignedUploadUrl(
+                premiumUser,
+                {
+                    file_name: 'museum-qr.png',
+                    mime_type: 'image/png',
+                    target_type: 'ROUTE_DOCUMENT',
+                    route_id: routeId,
+                },
+            );
+
+            expect(pngRes.object_key).toMatch(
+                new RegExp(
+                    `^private/users/${premiumUser.id}/routes/${routeId}/documents/[0-9a-f-]+\\.png$`,
+                ),
+            );
+            expect(pngRes.is_private).toBe(true);
+            expect(pngRes.public_url).toBeNull();
+        });
+
+        it('allows image/jpeg and image/webp on ROUTE_DOCUMENT for FREE users with owned route', async () => {
+            routeFindOneMock.mockResolvedValueOnce({
+                id: routeId,
+                user_id: freeUser.id,
+            });
+            const jpgRes = await mediaService.createPresignedUploadUrl(
+                freeUser,
+                {
+                    file_name: 'passport-copy.jpg',
+                    mime_type: 'image/jpeg',
+                    target_type: 'ROUTE_DOCUMENT',
+                    route_id: routeId,
+                },
+            );
+            expect(jpgRes.object_key).toMatch(
+                new RegExp(
+                    `^private/users/${freeUser.id}/routes/${routeId}/documents/[0-9a-f-]+\\.jpg$`,
+                ),
+            );
+            expect(jpgRes.is_private).toBe(true);
+            expect(jpgRes.public_url).toBeNull();
+
+            const webpRes = await mediaService.createPresignedUploadUrl(
+                freeUser,
+                {
+                    file_name: 'insurance.webp',
+                    mime_type: 'image/webp',
+                    target_type: 'ROUTE_DOCUMENT',
+                },
+            );
+            expect(webpRes.object_key).toMatch(
+                new RegExp(
+                    `^private/users/${freeUser.id}/routes/draft/documents/[0-9a-f-]+\\.webp$`,
+                ),
+            );
+            expect(webpRes.is_private).toBe(true);
+            expect(webpRes.public_url).toBeNull();
+        });
+
+        it('throws NotFoundException when route_id does not exist or does not belong to user', async () => {
+            routeFindOneMock.mockResolvedValueOnce(null);
+
+            await expect(
+                mediaService.createPresignedUploadUrl(freeUser, {
+                    file_name: 'flight.pdf',
+                    mime_type: 'application/pdf',
+                    target_type: 'ROUTE_DOCUMENT',
+                    route_id: routeId,
+                }),
+            ).rejects.toThrow(NotFoundException);
+
+            expect(routeFindOneMock).toHaveBeenCalledWith({
+                where: { id: routeId, user_id: freeUser.id },
+            });
+        });
+
+        it('rejects video/mp4 and unsupported MIME types for ROUTE_DOCUMENT for both FREE and PREMIUM users', async () => {
+            await expect(
+                mediaService.createPresignedUploadUrl(freeUser, {
+                    file_name: 'clip.mp4',
+                    mime_type: 'video/mp4',
+                    target_type: 'ROUTE_DOCUMENT',
+                }),
+            ).rejects.toThrow(BadRequestException);
+
+            await expect(
+                mediaService.createPresignedUploadUrl(premiumUser, {
+                    file_name: 'clip.mp4',
+                    mime_type: 'video/mp4',
+                    target_type: 'ROUTE_DOCUMENT',
+                }),
+            ).rejects.toThrow(BadRequestException);
+
+            await expect(
+                mediaService.createPresignedUploadUrl(premiumUser, {
+                    file_name: 'clip.mov',
+                    mime_type: 'video/quicktime',
+                    target_type: 'ROUTE_DOCUMENT',
+                }),
+            ).rejects.toThrow(BadRequestException);
+        });
+
+        it('still blocks application/pdf and image/png on ROUTE_STOP for FREE users and blocks PDF on ROUTE_STOP for PREMIUM users', async () => {
+            await expect(
+                mediaService.createPresignedUploadUrl(freeUser, {
+                    file_name: 'ticket.pdf',
+                    mime_type: 'application/pdf',
+                    target_type: 'ROUTE_STOP',
+                }),
+            ).rejects.toThrow(ForbiddenException);
+
+            await expect(
+                mediaService.createPresignedUploadUrl(freeUser, {
+                    file_name: 'photo.png',
+                    mime_type: 'image/png',
+                    target_type: 'ROUTE_STOP',
+                }),
+            ).rejects.toThrow(ForbiddenException);
+
+            await expect(
+                mediaService.createPresignedUploadUrl(premiumUser, {
+                    file_name: 'ticket.pdf',
+                    mime_type: 'application/pdf',
+                    target_type: 'ROUTE_STOP',
+                }),
+            ).rejects.toThrow(BadRequestException);
+        });
+    });
+
+    describe('createPresignedDownloadUrl (Private Signed Download)', () => {
+        const sampleKey =
+            'private/users/user-free-1/routes/draft/documents/doc-123.pdf';
+
+        beforeEach(() => {
+            (getSignedUrl as jest.Mock).mockReset();
+        });
+
+        it('returns mock signed private download URL with default 300s expiry when R2 S3 client is absent', async () => {
+            const url =
+                await mediaService.createPresignedDownloadUrl(sampleKey);
+
+            expect(url).toBe(
+                `https://mock-r2-private.beenhere.app/been-here-media/${sampleKey}?signed=1&expires=300`,
+            );
+        });
+
+        it('uses configured bucketName and custom expiresInSeconds in mock mode', async () => {
+            const customConfig = new ConfigService({
+                r2: {
+                    bucketName: 'custom-private-bucket',
+                },
+            });
+            const customService = new MediaService(
+                customConfig,
+                usersService,
+                { findOne: routeFindOneMock } as never,
+                { findOne: stopFindOneMock, find: stopFindMock } as never,
+            );
+
+            const url = await customService.createPresignedDownloadUrl(
+                `/${sampleKey}`,
+                120,
+            );
+
+            expect(url).toBe(
+                `https://mock-r2-private.beenhere.app/custom-private-bucket/${sampleKey}?signed=1&expires=120`,
+            );
+        });
+
+        it('signs GetObjectCommand via S3Client when R2 credentials are configured', async () => {
+            (getSignedUrl as jest.Mock).mockResolvedValueOnce(
+                'https://signed-r2.example.com/private-download?X-Amz-Signature=abc',
+            );
+
+            const r2Config = new ConfigService({
+                r2: {
+                    accountId: 'test-account',
+                    accessKeyId: 'test-access-key',
+                    secretAccessKey: 'test-secret-key',
+                    bucketName: 'prod-been-here-media',
+                },
+            });
+            const r2Service = new MediaService(
+                r2Config,
+                usersService,
+                { findOne: routeFindOneMock } as never,
+                { findOne: stopFindOneMock, find: stopFindMock } as never,
+            );
+
+            const url = await r2Service.createPresignedDownloadUrl(
+                sampleKey,
+                180,
+            );
+
+            expect(url).toBe(
+                'https://signed-r2.example.com/private-download?X-Amz-Signature=abc',
+            );
+            expect(getSignedUrl).toHaveBeenCalledTimes(1);
+            const [, command, options] = (getSignedUrl as jest.Mock).mock
+                .calls[0] as [unknown, GetObjectCommand, { expiresIn: number }];
+            expect(command).toBeInstanceOf(GetObjectCommand);
+            expect(command.input).toEqual({
+                Bucket: 'prod-been-here-media',
+                Key: sampleKey,
+            });
+            expect(options).toEqual({ expiresIn: 180 });
+        });
+
+        it('rejects empty objectKey, path traversal, or invalid expiresInSeconds', async () => {
+            await expect(
+                mediaService.createPresignedDownloadUrl('   '),
+            ).rejects.toThrow(BadRequestException);
+
+            await expect(
+                mediaService.createPresignedDownloadUrl(
+                    'private/users/../other/doc.pdf',
+                ),
+            ).rejects.toThrow(BadRequestException);
+
+            await expect(
+                mediaService.createPresignedDownloadUrl(sampleKey, 0),
+            ).rejects.toThrow(BadRequestException);
         });
     });
 });

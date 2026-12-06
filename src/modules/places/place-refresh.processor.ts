@@ -1,7 +1,8 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
 import { Job } from 'bullmq';
-import { PLACE_REFRESH_QUEUE, PlacesService } from './places.service';
+import { PLACE_REFRESH_QUEUE } from './constants/places.constants';
+import { PlaceGoogleSyncService } from './services/place-google-sync.service';
 
 export interface PlaceRefreshJobData {
     placeId: string;
@@ -12,7 +13,9 @@ export interface PlaceRefreshJobData {
 export class PlaceRefreshProcessor extends WorkerHost {
     private readonly logger = new Logger(PlaceRefreshProcessor.name);
 
-    constructor(private readonly placesService: PlacesService) {
+    constructor(
+        private readonly placeGoogleSyncService: PlaceGoogleSyncService,
+    ) {
         super();
     }
 
@@ -20,6 +23,8 @@ export class PlaceRefreshProcessor extends WorkerHost {
         this.logger.log(
             `Processing 30-day lazy refresh for place=${job.data.placeId} (${job.data.googlePlaceId})`,
         );
-        await this.placesService.refreshPlaceFromGoogle(job.data.placeId);
+        await this.placeGoogleSyncService.refreshPlaceFromGoogle(
+            job.data.placeId,
+        );
     }
 }

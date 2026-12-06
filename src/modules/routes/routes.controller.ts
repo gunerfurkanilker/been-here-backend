@@ -1,6 +1,7 @@
 import {
     Body,
     Controller,
+    Delete,
     Get,
     Param,
     Patch,
@@ -8,27 +9,6 @@ import {
     Query,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { RoutesService } from './routes.service';
-import {
-    AnswerRouteQuestionDto,
-    BatchGeofenceSyncDto,
-    CreateRouteDto,
-    CreateRouteQuestionDto,
-    CreateRouteStayInputDto,
-    CreateRouteStopInputDto,
-    DismissPlaceInRouteDto,
-    DiscoveryDeckQueryDto,
-    ForkRouteDto,
-    MatchExifRequestDto,
-    PublishRouteDto,
-    RestoreDismissedPlaceDto,
-    SwipeRouteDto,
-    UpdateRouteDto,
-    UpdateRouteQaSettingsDto,
-    UpdateRouteStopDto,
-    UserQuestionsQueryDto,
-    UserRoutesFilterQueryDto,
-} from './dto/routes.dto';
 import {
     CurrentUser,
     Public,
@@ -36,25 +16,29 @@ import {
 } from '../../common/decorators';
 import { SubscriptionTier } from '../../common/enums';
 import { User } from '../users/entities/user.entity';
+import {
+    BatchGeofenceSyncDto,
+    CreateRouteDto,
+    ForkRouteDto,
+    MatchExifRequestDto,
+    PublishRouteDto,
+    UpdateRouteDto,
+    UserRoutesFilterQueryDto,
+} from './dto/routes.dto';
+import { RoutesService } from './routes.service';
+import { RouteEnrichmentService } from './services/route-enrichment.service';
+import { RouteLifecycleService } from './services/route-lifecycle.service';
+import { RouteLocationSyncService } from './services/route-location-sync.service';
 
 @ApiTags('Routes')
 @Controller('routes')
 export class RoutesController {
-    constructor(private readonly routesService: RoutesService) {}
-
-    @Public()
-    @Get('discovery-deck')
-    @ApiOperation({
-        summary: 'Keşif Destesi (Swipe & Pick / Discovery Deck) (Public)',
-        description:
-            'Kayıtsız ziyaretçiler dahil herkes için bölge, kategori, vibe, bütçe ve Elit Gezgin filtreli kart destesi döner. Trust Score < 50 olan içerikleri otomatik filtreler.',
-    })
-    getDiscoveryDeck(
-        @Query() query: DiscoveryDeckQueryDto,
-        @CurrentUser() user?: User | null,
-    ) {
-        return this.routesService.getDiscoveryDeck(query, user);
-    }
+    constructor(
+        private readonly routesService: RoutesService,
+        private readonly routeEnrichmentService: RouteEnrichmentService,
+        private readonly routeLifecycleService: RouteLifecycleService,
+        private readonly routeLocationSyncService: RouteLocationSyncService,
+    ) {}
 
     @ApiBearerAuth('bearer')
     @Get('me')
@@ -96,33 +80,6 @@ export class RoutesController {
     }
 
     @ApiBearerAuth('bearer')
-    @Get('qa/me')
-    @ApiOperation({
-        summary:
-            'Kullanıcının kendi profilindeki "Soru & Cevap (Q&A)" sekmesi: Rotalarına sorulan tüm soruları getir',
-    })
-    getMyReceivedQuestions(
-        @CurrentUser() user: User,
-        @Query() query: UserQuestionsQueryDto,
-    ) {
-        return this.routesService.getMyReceivedQuestions(user, query);
-    }
-
-    @ApiBearerAuth('bearer')
-    @Patch('qa/:questionId/answer')
-    @ApiOperation({
-        summary:
-            'Kullanıcının kendi profilindeki Soru & Cevap (Q&A) sekmesinden sorulan bir soruyu cevaplaması',
-    })
-    answerRouteQuestion(
-        @CurrentUser() user: User,
-        @Param('questionId') questionId: string,
-        @Body() dto: AnswerRouteQuestionDto,
-    ) {
-        return this.routesService.answerRouteQuestion(user, questionId, dto);
-    }
-
-    @ApiBearerAuth('bearer')
     @Post('match-exif')
     @ApiOperation({
         summary:
@@ -131,7 +88,7 @@ export class RoutesController {
             'Ayrı bir memories tablosu kullanmaz; fotoğrafların koordinatlarını PostGIS mekanlarıyla eşleştirerek rotaya (RouteStop) eklenecek mekan gruplarını döner.',
     })
     matchExif(@CurrentUser() user: User, @Body() dto: MatchExifRequestDto) {
-        return this.routesService.matchExifCoordinates(user, dto);
+        return this.routeLocationSyncService.matchExifCoordinates(user, dto);
     }
 
     @ApiBearerAuth('bearer')
@@ -147,7 +104,7 @@ export class RoutesController {
         @CurrentUser() user: User,
         @Body() dto: BatchGeofenceSyncDto,
     ) {
-        return this.routesService.batchGeofenceSync(user, dto);
+        return this.routeLocationSyncService.batchGeofenceSync(user, dto);
     }
 
     @Public()
@@ -156,10 +113,10 @@ export class RoutesController {
         summary:
             'Rota detayını, duraklarını ve esnek konaklama bilgilerini getir (Public)',
         description:
-            'Kapanmış mekanları geçmiş rotalarda silmeden özel uyarı rozetiyle döner; fotoğraflı durakları işaretler.',
+            'Kapanmış mekanları geçmiş rotalarda silmeden özel uyarı rozetiyle döner; fotoğraflı durakları işaretler. Kişiye özel seyahat evrakları yalnızca rota sahibine döner.',
     })
-    getRouteById(@Param('id') id: string) {
-        return this.routesService.getRouteDetails(id);
+    getRouteById(@Param('id') id: string, @CurrentUser() user?: User | null) {
+        return this.routeEnrichmentService.getRouteDetails(id, user);
     }
 
     @ApiBearerAuth('bearer')
@@ -187,6 +144,16 @@ export class RoutesController {
     }
 
     @ApiBearerAuth('bearer')
+    @Delete(':id')
+    @ApiOperation({
+        summary:
+            'Kullanıcının kendi rotasını ve bağlı durak/konaklama/soru/evrak kayıtlarını sil',
+    })
+    deleteRoute(@CurrentUser() user: User, @Param('id') routeId: string) {
+        return this.routesService.deleteRoute(user, routeId);
+    }
+
+    @ApiBearerAuth('bearer')
     @Post(':id/unpublish')
     @ApiOperation({
         summary:
@@ -198,49 +165,7 @@ export class RoutesController {
         @CurrentUser() user: User,
         @Param('id') routeId: string,
     ) {
-        return this.routesService.unpublishRouteToDraft(user, routeId);
-    }
-
-    @ApiBearerAuth('bearer')
-    @Post(':id/stops')
-    @ApiOperation({
-        summary: 'Rotaya yeni mekan durağı (RouteStop) ekle',
-    })
-    addStop(
-        @CurrentUser() user: User,
-        @Param('id') routeId: string,
-        @Body() dto: CreateRouteStopInputDto,
-    ) {
-        return this.routesService.addStopToRoute(user, routeId, dto);
-    }
-
-    @ApiBearerAuth('bearer')
-    @Patch(':id/stops/:stopId')
-    @ApiOperation({
-        summary:
-            'Rotadaki mevcut bir durağı (sıra, gün, puan, yorum, medya) düzenle (Kota denetimli)',
-    })
-    updateStop(
-        @CurrentUser() user: User,
-        @Param('id') routeId: string,
-        @Param('stopId') stopId: string,
-        @Body() dto: UpdateRouteStopDto,
-    ) {
-        return this.routesService.updateRouteStop(user, routeId, stopId, dto);
-    }
-
-    @ApiBearerAuth('bearer')
-    @Post(':id/stays')
-    @ApiOperation({
-        summary:
-            'Rotaya esnek konaklama (RouteStay - Tam Konum veya Gizlilik Dostu Jenerik Tip) ekle',
-    })
-    addStay(
-        @CurrentUser() user: User,
-        @Param('id') routeId: string,
-        @Body() dto: CreateRouteStayInputDto,
-    ) {
-        return this.routesService.addStayToRoute(user, routeId, dto);
+        return this.routeLifecycleService.unpublishRouteToDraft(user, routeId);
     }
 
     @ApiBearerAuth('bearer')
@@ -256,7 +181,7 @@ export class RoutesController {
         @Param('id') routeId: string,
         @Body() dto: PublishRouteDto,
     ) {
-        return this.routesService.publishRoute(user, routeId, dto);
+        return this.routeLifecycleService.publishRoute(user, routeId, dto);
     }
 
     @ApiBearerAuth('bearer')
@@ -271,7 +196,10 @@ export class RoutesController {
         @CurrentUser() user: User,
         @Param('id') routeId: string,
     ) {
-        return this.routesService.saveRouteAsPrivateMemory(user, routeId);
+        return this.routeLifecycleService.saveRouteAsPrivateMemory(
+            user,
+            routeId,
+        );
     }
 
     @ApiBearerAuth('bearer')
@@ -287,105 +215,6 @@ export class RoutesController {
         @Param('id') routeId: string,
         @Body() dto: ForkRouteDto,
     ) {
-        return this.routesService.forkRoute(user, routeId, dto);
-    }
-
-    @ApiBearerAuth('bearer')
-    @Post(':id/swipe')
-    @ApiOperation({
-        summary:
-            'Keşif Destesinde rotayı sağa (RIGHT) veya sola (LEFT) kaydırma etkileşimini kaydet',
-        description:
-            'Sağa/sola kaydırma sayaçlarını günceller ve rota sahibinin görünmez Trust Score değerini yeniden hesaplar.',
-    })
-    swipeRoute(@Param('id') routeId: string, @Body() dto: SwipeRouteDto) {
-        return this.routesService.recordSwipe(routeId, dto);
-    }
-
-    @ApiBearerAuth('bearer')
-    @Post(':id/dismissed-places')
-    @ApiOperation({
-        summary:
-            'Rota oluşturma esnasında sola kaydırılan (pas geçilen) mekanı rotaya kaydet',
-        description:
-            'A gezgininin rotasında sola kaydırılan mekanın B gezgininin rotasında tekrar gösterilmemesini sağlar ve kullanıcının sonradan fikrini değiştirip rotaya ekleyebilmesi için pas geçilenler listesinde tutar.',
-    })
-    dismissPlaceInRoute(
-        @CurrentUser() user: User,
-        @Param('id') routeId: string,
-        @Body() dto: DismissPlaceInRouteDto,
-    ) {
-        return this.routesService.dismissPlaceInRoute(user, routeId, dto);
-    }
-
-    @ApiBearerAuth('bearer')
-    @Get(':id/dismissed-places')
-    @ApiOperation({
-        summary:
-            'Bu rota oluşturulurken sola kaydırılan (pas geçilen) mekanları listele',
-    })
-    getDismissedPlaces(
-        @CurrentUser() user: User,
-        @Param('id') routeId: string,
-    ) {
-        return this.routesService.getDismissedPlaces(user, routeId);
-    }
-
-    @ApiBearerAuth('bearer')
-    @Post(':id/dismissed-places/:placeId/restore')
-    @ApiOperation({
-        summary:
-            'Sola kaydırılan (pas geçilen) bir mekanla ilgili fikrini değiştirip rotaya durak (RouteStop) olarak ekle',
-    })
-    restoreDismissedPlace(
-        @CurrentUser() user: User,
-        @Param('id') routeId: string,
-        @Param('placeId') placeId: string,
-        @Body() dto: RestoreDismissedPlaceDto,
-    ) {
-        return this.routesService.restoreDismissedPlaceToRoute(
-            user,
-            routeId,
-            placeId,
-            dto,
-        );
-    }
-
-    @Public()
-    @Get(':id/questions')
-    @ApiOperation({
-        summary:
-            'İlgili rotaya sorulan Soru & Cevap (Q&A) kayıtlarını listele (Public)',
-    })
-    getRouteQuestions(@Param('id') routeId: string) {
-        return this.routesService.getRouteQuestions(routeId);
-    }
-
-    @ApiBearerAuth('bearer')
-    @Post(':id/questions')
-    @ApiOperation({
-        summary:
-            'Rotaya soru sor (Rota sahibi Q&A özelliğini kapattıysa izin verilmez)',
-    })
-    askRouteQuestion(
-        @CurrentUser() user: User,
-        @Param('id') routeId: string,
-        @Body() dto: CreateRouteQuestionDto,
-    ) {
-        return this.routesService.askRouteQuestion(user, routeId, dto);
-    }
-
-    @ApiBearerAuth('bearer')
-    @Patch(':id/qa-settings')
-    @ApiOperation({
-        summary:
-            'Rota sahibinin kendi profilinden ilgili rotanın Q&A (Soru & Cevap) özelliğini açıp kapatması',
-    })
-    updateRouteQaSettings(
-        @CurrentUser() user: User,
-        @Param('id') routeId: string,
-        @Body() dto: UpdateRouteQaSettingsDto,
-    ) {
-        return this.routesService.updateRouteQaSettings(user, routeId, dto);
+        return this.routeLifecycleService.forkRoute(user, routeId, dto);
     }
 }

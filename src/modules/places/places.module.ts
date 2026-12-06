@@ -1,16 +1,25 @@
+import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { BullModule } from '@nestjs/bullmq';
-import { Place } from './entities/place.entity';
-import { PlaceList } from './entities/place-list.entity';
-import { PlaceListItem } from './entities/place-list-item.entity';
-import { Route } from '../routes/entities/route.entity';
-import { RouteStop } from '../routes/entities/route-stop.entity';
-import { UsersModule } from '../users/users.module';
 import { GeographyModule } from '../geography/geography.module';
-import { PlacesService, PLACE_REFRESH_QUEUE } from './places.service';
-import { PlacesController } from './places.controller';
+import { RouteStop } from '../routes/entities/route-stop.entity';
+import { Route } from '../routes/entities/route.entity';
+import { UsersModule } from '../users/users.module';
+import { PLACE_REFRESH_QUEUE } from './constants/places.constants';
+import { PlaceListItem } from './entities/place-list-item.entity';
+import { PlaceList } from './entities/place-list.entity';
+import { Place } from './entities/place.entity';
+import { PlaceEnrichmentMapper } from './mappers/place-enrichment.mapper';
+import { PlaceListsController } from './place-lists.controller';
 import { PlaceRefreshProcessor } from './place-refresh.processor';
+import { PlacesController } from './places.controller';
+import { PlacesService } from './places.service';
+import { PlaceCandidatePolicy } from './policies/place-candidate.policy';
+import { PlaceAiOverviewService } from './services/place-ai-overview.service';
+import { PlaceAutoSeedService } from './services/place-auto-seed.service';
+import { PlaceGoogleSyncService } from './services/place-google-sync.service';
+import { PlaceListsService } from './services/place-lists.service';
+import { PlaceRelationsService } from './services/place-relations.service';
 
 @Module({
     imports: [
@@ -27,8 +36,23 @@ import { PlaceRefreshProcessor } from './place-refresh.processor';
         UsersModule,
         GeographyModule,
     ],
-    controllers: [PlacesController],
-    providers: [PlacesService, PlaceRefreshProcessor],
-    exports: [PlacesService, TypeOrmModule],
+    controllers: [PlaceListsController, PlacesController],
+    providers: [
+        PlaceEnrichmentMapper,
+        PlaceCandidatePolicy,
+        PlaceRelationsService,
+        PlaceListsService,
+        PlaceAiOverviewService,
+        PlaceGoogleSyncService,
+        PlaceAutoSeedService,
+        PlacesService,
+        PlaceRefreshProcessor,
+    ],
+    exports: [
+        PlacesService,
+        PlaceEnrichmentMapper,
+        PlaceAutoSeedService,
+        TypeOrmModule,
+    ],
 })
 export class PlacesModule {}

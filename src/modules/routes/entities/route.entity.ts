@@ -5,7 +5,16 @@ import {
     CreateDateColumn,
     Index,
 } from 'typeorm';
-import { RouteDateMode, RouteStatus } from '../../../common/enums';
+import {
+    Hemisphere,
+    RouteAccommodationType,
+    RouteDateMode,
+    RouteDeckSourceMode,
+    RoutePlanningMode,
+    RouteSeason,
+    RouteStatus,
+    RouteTransportType,
+} from '../../../common/enums';
 
 @Entity('routes')
 export class Route {
@@ -42,6 +51,37 @@ export class Route {
     })
     date_mode!: RouteDateMode;
 
+    // Planlama modu: Günlük (DAILY) veya Esnek (FLEXIBLE)
+    @Column({
+        type: 'enum',
+        enum: RoutePlanningMode,
+        default: RoutePlanningMode.DAILY,
+    })
+    planning_mode!: RoutePlanningMode;
+
+    // Mevsimler modunda seçilen mevsimler (SUMMER, SPRING, AUTUMN, WINTER)
+    @Column({ type: 'jsonb', default: [] })
+    selected_seasons!: RouteSeason[];
+
+    // Seçili coğrafyanın yarım küresi (NORTHERN / SOUTHERN)
+    @Column({
+        type: 'enum',
+        enum: Hemisphere,
+        nullable: true,
+    })
+    hemisphere!: Hemisphere | null;
+
+    // Swipe & Pick destesi kaynak modları (ORIGINAL_ROUTE / TRAVELER_ROUTES)
+    @Column({
+        type: 'jsonb',
+        default: [RouteDeckSourceMode.ORIGINAL_ROUTE],
+    })
+    source_modes!: RouteDeckSourceMode[];
+
+    // Çoklu ülke bütçe hesaplaması için eklenen para birimi kodları
+    @Column({ type: 'jsonb', default: [] })
+    added_country_currencies!: string[];
+
     @Column({ type: 'date', nullable: true })
     start_date!: Date | null;
 
@@ -65,6 +105,20 @@ export class Route {
 
     @Column({ type: 'jsonb', default: [] })
     cities!: string[];
+
+    // Yolculuk başlangıç noktası (ISO ülke kodu ve şehir adı — Örn: "TR", "İstanbul")
+    @Column({ type: 'varchar', length: 10, nullable: true })
+    departure_country_code!: string | null;
+
+    @Column({ type: 'varchar', length: 120, nullable: true })
+    departure_city!: string | null;
+
+    // 3 aşamalı rota akışında seçilen çoklu konaklama ve ulaşım türleri
+    @Column({ type: 'jsonb', default: [] })
+    accommodation_types!: RouteAccommodationType[];
+
+    @Column({ type: 'jsonb', default: [] })
+    transport_types!: RouteTransportType[];
 
     // Seyahatin kaç yetişkin ve kaç çocuk ile yapıldığı + toplam kişi ve gün sayısı
     @Column({ type: 'int', default: 1 })

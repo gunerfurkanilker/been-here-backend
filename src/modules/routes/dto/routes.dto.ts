@@ -17,11 +17,18 @@ import {
     MaxLength,
     Min,
     MinLength,
+    ValidateIf,
     ValidateNested,
 } from 'class-validator';
 import {
+    Hemisphere,
+    RouteAccommodationType,
     RouteDateMode,
+    RouteDeckSourceMode,
+    RoutePlanningMode,
+    RouteSeason,
     RouteStatus,
+    RouteTransportType,
     StayType,
     VerificationType,
 } from '../../../common/enums';
@@ -35,10 +42,11 @@ export class CreateRouteStopInputDto {
     @Min(0)
     order_index?: number;
 
+    @ValidateIf((_, value) => value !== null)
     @IsOptional()
     @IsInt()
     @Min(1)
-    day_number?: number;
+    day_number?: number | null;
 
     @IsOptional()
     @IsEnum(VerificationType)
@@ -117,6 +125,30 @@ export class CreateRouteDto {
     date_mode?: RouteDateMode;
 
     @IsOptional()
+    @IsEnum(RoutePlanningMode)
+    planning_mode?: RoutePlanningMode;
+
+    @IsOptional()
+    @IsArray()
+    @IsEnum(RouteSeason, { each: true })
+    selected_seasons?: RouteSeason[];
+
+    @ValidateIf((_, value) => value !== null)
+    @IsOptional()
+    @IsEnum(Hemisphere)
+    hemisphere?: Hemisphere | null;
+
+    @IsOptional()
+    @IsArray()
+    @IsEnum(RouteDeckSourceMode, { each: true })
+    source_modes?: RouteDeckSourceMode[];
+
+    @IsOptional()
+    @IsArray()
+    @IsString({ each: true })
+    added_country_currencies?: string[];
+
+    @IsOptional()
     @IsString()
     start_date?: string;
 
@@ -143,6 +175,28 @@ export class CreateRouteDto {
     @IsArray()
     @IsString({ each: true })
     cities?: string[];
+
+    @ValidateIf((_, value) => value !== null)
+    @IsOptional()
+    @IsString()
+    @MaxLength(10)
+    departure_country_code?: string | null;
+
+    @ValidateIf((_, value) => value !== null)
+    @IsOptional()
+    @IsString()
+    @MaxLength(120)
+    departure_city?: string | null;
+
+    @IsOptional()
+    @IsArray()
+    @IsEnum(RouteAccommodationType, { each: true })
+    accommodation_types?: RouteAccommodationType[];
+
+    @IsOptional()
+    @IsArray()
+    @IsEnum(RouteTransportType, { each: true })
+    transport_types?: RouteTransportType[];
 
     @IsOptional()
     @IsInt()
@@ -226,10 +280,11 @@ export class UpdateRouteStopDto {
     @Min(0)
     order_index?: number;
 
+    @ValidateIf((_, value) => value !== null)
     @IsOptional()
     @IsInt()
     @Min(1)
-    day_number?: number;
+    day_number?: number | null;
 
     @IsOptional()
     @IsEnum(VerificationType)
@@ -281,6 +336,30 @@ export class UpdateRouteDto {
     date_mode?: RouteDateMode;
 
     @IsOptional()
+    @IsEnum(RoutePlanningMode)
+    planning_mode?: RoutePlanningMode;
+
+    @IsOptional()
+    @IsArray()
+    @IsEnum(RouteSeason, { each: true })
+    selected_seasons?: RouteSeason[];
+
+    @ValidateIf((_, value) => value !== null)
+    @IsOptional()
+    @IsEnum(Hemisphere)
+    hemisphere?: Hemisphere | null;
+
+    @IsOptional()
+    @IsArray()
+    @IsEnum(RouteDeckSourceMode, { each: true })
+    source_modes?: RouteDeckSourceMode[];
+
+    @IsOptional()
+    @IsArray()
+    @IsString({ each: true })
+    added_country_currencies?: string[];
+
+    @IsOptional()
     @IsString()
     start_date?: string;
 
@@ -307,6 +386,28 @@ export class UpdateRouteDto {
     @IsArray()
     @IsString({ each: true })
     cities?: string[];
+
+    @ValidateIf((_, value) => value !== null)
+    @IsOptional()
+    @IsString()
+    @MaxLength(10)
+    departure_country_code?: string | null;
+
+    @ValidateIf((_, value) => value !== null)
+    @IsOptional()
+    @IsString()
+    @MaxLength(120)
+    departure_city?: string | null;
+
+    @IsOptional()
+    @IsArray()
+    @IsEnum(RouteAccommodationType, { each: true })
+    accommodation_types?: RouteAccommodationType[];
+
+    @IsOptional()
+    @IsArray()
+    @IsEnum(RouteTransportType, { each: true })
+    transport_types?: RouteTransportType[];
 
     @IsOptional()
     @IsInt()
@@ -407,6 +508,30 @@ export class PublishRouteDto {
     date_mode?: RouteDateMode;
 
     @IsOptional()
+    @IsEnum(RoutePlanningMode)
+    planning_mode?: RoutePlanningMode;
+
+    @IsOptional()
+    @IsArray()
+    @IsEnum(RouteSeason, { each: true })
+    selected_seasons?: RouteSeason[];
+
+    @ValidateIf((_, value) => value !== null)
+    @IsOptional()
+    @IsEnum(Hemisphere)
+    hemisphere?: Hemisphere | null;
+
+    @IsOptional()
+    @IsArray()
+    @IsEnum(RouteDeckSourceMode, { each: true })
+    source_modes?: RouteDeckSourceMode[];
+
+    @IsOptional()
+    @IsArray()
+    @IsString({ each: true })
+    added_country_currencies?: string[];
+
+    @IsOptional()
     @IsString()
     @MaxLength(120)
     flexible_period?: string;
@@ -504,10 +629,11 @@ export class ForkRouteDto {
     @IsUUID('4', { each: true })
     selected_stop_ids!: string[];
 
+    @ValidateIf((_, value) => value !== null)
     @IsOptional()
     @IsInt()
     @Min(1)
-    day_number?: number;
+    day_number?: number | null;
 }
 
 export class DiscoveryDeckQueryDto {
@@ -612,8 +738,26 @@ export class DiscoveryDeckQueryDto {
     max_budget?: number;
 
     @IsOptional()
+    @Type(() => Number)
+    @IsNumber()
+    @Min(0)
+    min_budget_usd?: number;
+
+    @IsOptional()
+    @Type(() => Number)
+    @IsNumber()
+    @Min(0)
+    max_budget_usd?: number;
+
+    @IsOptional()
     @IsString()
     flexible_period?: string;
+
+    @IsOptional()
+    @Type(() => Number)
+    @IsInt()
+    @Min(0)
+    offset?: number = 0;
 
     @IsOptional()
     @Type(() => Number)
@@ -629,6 +773,58 @@ export class DiscoveryDeckQueryDto {
     @IsOptional()
     @IsUUID()
     exclude_for_route_id?: string;
+
+    /**
+     * Mekan adları için yerelleştirme dil kodu (Varsayılan: "tr").
+     */
+    @IsOptional()
+    @IsString()
+    lang?: string = 'tr';
+
+    /**
+     * Swipe & Pick Mekan Destesi kaynak modları (Virgülle ayrılmış: "ORIGINAL_ROUTE", "TRAVELER_ROUTES").
+     */
+    @IsOptional()
+    @IsString()
+    source_modes?: string;
+
+    /**
+     * Seçili gezginlerin yayınlanmış rotalarındaki mekanları filtrelemek için
+     * virgülle ayrılmış kullanıcı UUID, username veya display_name listesi.
+     */
+    @IsOptional()
+    @IsString()
+    traveler_ids?: string;
+
+    /**
+     * Mekan destesi sıralama modu: "RANDOM" (doğal rastgele) veya "HYPE" (doğrulanmış popülerlik).
+     */
+    @IsOptional()
+    @IsIn(['RANDOM', 'HYPE'])
+    sort?: 'RANDOM' | 'HYPE';
+}
+
+export class DeckTravelersQueryDto {
+    /**
+     * Virgülle ayrılmış ISO ülke kodları veya ülke adları (Örn: "GB,ES,TR").
+     */
+    @IsOptional()
+    @IsString()
+    countries?: string;
+
+    /**
+     * Gezgin listesi kapsamı: "LOCAL" (seçili ülkelerdeki yerel gezginler) veya "GLOBAL" (tüm güvenilir gezginler).
+     */
+    @IsOptional()
+    @IsIn(['LOCAL', 'GLOBAL'])
+    scope?: 'LOCAL' | 'GLOBAL' = 'LOCAL';
+
+    @IsOptional()
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    @Max(100)
+    limit?: number = 50;
 }
 
 export class DismissPlaceInRouteDto {
@@ -637,10 +833,11 @@ export class DismissPlaceInRouteDto {
 }
 
 export class RestoreDismissedPlaceDto {
+    @ValidateIf((_, value) => value !== null)
     @IsOptional()
     @IsInt()
     @Min(1)
-    day_number?: number;
+    day_number?: number | null;
 
     @IsOptional()
     @IsInt()
@@ -688,6 +885,87 @@ export class MatchExifRequestDto {
     @Min(20)
     @Max(2000)
     match_radius_meters?: number = 250;
+
+    @IsOptional()
+    @IsBoolean()
+    auto_assign_pool_stops?: boolean = false;
+}
+
+export class DayPlanStopItemDto {
+    @IsUUID()
+    place_id!: string;
+
+    @IsOptional()
+    @IsInt()
+    @Min(0)
+    order_index?: number;
+}
+
+export class DayPlanDayBucketDto {
+    @IsInt()
+    @Min(1)
+    @Max(365)
+    day_number!: number;
+
+    @IsArray()
+    @ValidateNested({ each: true })
+    @Type(() => DayPlanStopItemDto)
+    stops!: DayPlanStopItemDto[];
+}
+
+export class SyncRouteDayPlanDto {
+    @IsEnum(RoutePlanningMode)
+    planning_mode!: RoutePlanningMode;
+
+    @IsOptional()
+    @IsInt()
+    @Min(1)
+    @Max(365)
+    duration_days?: number;
+
+    @ValidateIf((_, value) => value !== null)
+    @IsOptional()
+    @IsString()
+    start_date?: string | null;
+
+    @ValidateIf((_, value) => value !== null)
+    @IsOptional()
+    @IsString()
+    end_date?: string | null;
+
+    @IsOptional()
+    @IsArray()
+    @ValidateNested({ each: true })
+    @Type(() => DayPlanDayBucketDto)
+    days?: DayPlanDayBucketDto[];
+
+    @IsOptional()
+    @IsArray()
+    @ValidateNested({ each: true })
+    @Type(() => DayPlanStopItemDto)
+    unassigned_stops?: DayPlanStopItemDto[];
+
+    @ValidateIf((_, value) => value !== null)
+    @IsOptional()
+    @IsString()
+    @MaxLength(10)
+    departure_country_code?: string | null;
+
+    @ValidateIf((_, value) => value !== null)
+    @IsOptional()
+    @IsString()
+    @MaxLength(120)
+    departure_city?: string | null;
+
+    @IsOptional()
+    @IsArray()
+    @IsEnum(RouteAccommodationType, { each: true })
+    accommodation_types?: RouteAccommodationType[];
+
+    @IsOptional()
+    @IsArray()
+    @IsEnum(RouteTransportType, { each: true })
+    transport_types?: RouteTransportType[];
 }
 
 export class GeofenceVisitItemDto {
@@ -706,10 +984,11 @@ export class GeofenceVisitItemDto {
     @IsString({ each: true })
     media_urls?: string[];
 
+    @ValidateIf((_, value) => value !== null)
     @IsOptional()
     @IsInt()
     @Min(1)
-    day_number?: number;
+    day_number?: number | null;
 }
 
 export class BatchGeofenceSyncDto {
@@ -804,4 +1083,32 @@ export class UserQuestionsQueryDto {
     @IsOptional()
     @IsUUID()
     route_id?: string;
+}
+
+export class CreateRouteDocumentDto {
+    @IsString()
+    @MinLength(1)
+    @MaxLength(150)
+    title!: string;
+
+    @IsString()
+    @MinLength(1)
+    @MaxLength(255)
+    file_name!: string;
+
+    @IsString()
+    @IsIn(['application/pdf', 'image/jpeg', 'image/png', 'image/webp'])
+    mime_type!: string;
+
+    @IsString()
+    @MinLength(1)
+    @MaxLength(500)
+    storage_key!: string;
+
+    @IsOptional()
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    @Max(25 * 1024 * 1024)
+    file_size_bytes?: number;
 }

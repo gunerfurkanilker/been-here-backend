@@ -76,15 +76,28 @@ export class SearchGeographyQueryDto {
     limit?: number = 30;
 }
 
-export class ListCountriesQueryDto {
+export class ListContinentsQueryDto {
     @ApiPropertyOptional({
-        description: 'Kıta kodu veya adı (örn. EUROPE, Avrupa, ASIA)',
-        example: 'EUROPE',
+        description: 'Dil kodu (örn. tr, en)',
+        default: 'tr',
+        example: 'tr',
     })
     @IsOptional()
     @IsString()
-    @MaxLength(64)
-    continent?: string;
+    @MaxLength(16)
+    lang?: string = 'tr';
+}
+
+export class ListRegionsQueryDto {
+    @ApiPropertyOptional({
+        description:
+            'Virgülle ayrılmış çoklu kıta kodları veya adları (örn. EUROPE,ASIA veya europe,Avrupa)',
+        example: 'EUROPE,ASIA',
+    })
+    @IsOptional()
+    @IsString()
+    @MaxLength(256)
+    continents?: string;
 
     @ApiPropertyOptional({
         description: 'Dil kodu (örn. tr, en)',
@@ -97,7 +110,68 @@ export class ListCountriesQueryDto {
     lang?: string = 'tr';
 
     @ApiPropertyOptional({
-        description: 'Ülke adı, kodu veya alias araması',
+        description: 'Bölge adı veya kodu araması (çoklu dil uyumlu)',
+        example: 'Balkanlar',
+    })
+    @IsOptional()
+    @IsString()
+    @MaxLength(120)
+    q?: string;
+}
+
+export class ListCountriesQueryDto {
+    @ApiPropertyOptional({
+        description: 'Kıta kodu veya adı (örn. EUROPE, Avrupa, ASIA)',
+        example: 'EUROPE',
+    })
+    @IsOptional()
+    @IsString()
+    @MaxLength(64)
+    continent?: string;
+
+    @ApiPropertyOptional({
+        description:
+            'Virgülle ayrılmış çoklu kıta kodları veya adları (örn. EUROPE,ASIA)',
+        example: 'EUROPE,ASIA',
+    })
+    @IsOptional()
+    @IsString()
+    @MaxLength(256)
+    continents?: string;
+
+    @ApiPropertyOptional({
+        description:
+            'Virgülle ayrılmış çoklu bölge id/code değerleri (örn. western_europe,east_asia)',
+        example: 'western_europe,east_asia',
+    })
+    @IsOptional()
+    @IsString()
+    @MaxLength(512)
+    regions?: string;
+
+    @ApiPropertyOptional({
+        description:
+            "'true' gönderilirse her ülkenin yerelleştirilmiş cities dizisi de döner",
+        enum: ['true', 'false'],
+        example: 'true',
+    })
+    @IsOptional()
+    @IsIn(['true', 'false'])
+    include_cities?: string;
+
+    @ApiPropertyOptional({
+        description: 'Dil kodu (örn. tr, en)',
+        default: 'tr',
+        example: 'tr',
+    })
+    @IsOptional()
+    @IsString()
+    @MaxLength(16)
+    lang?: string = 'tr';
+
+    @ApiPropertyOptional({
+        description:
+            'Ülke adı, kodu, alias veya (include_cities=true ise) şehir adı araması',
         example: 'İtalya',
     })
     @IsOptional()
@@ -115,6 +189,36 @@ export class ListCitiesQueryDto {
     @IsString()
     @MaxLength(32)
     country_code?: string;
+
+    @ApiPropertyOptional({
+        description:
+            'Virgülle ayrılmış çoklu ISO-2 ülke kodları (örn. TR,ES,IT)',
+        example: 'TR,ES,IT',
+    })
+    @IsOptional()
+    @IsString()
+    @MaxLength(512)
+    country_codes?: string;
+
+    @ApiPropertyOptional({
+        description:
+            'Virgülle ayrılmış çoklu bölge id/code değerleri (örn. western_europe,east_asia)',
+        example: 'western_europe,east_asia',
+    })
+    @IsOptional()
+    @IsString()
+    @MaxLength(512)
+    regions?: string;
+
+    @ApiPropertyOptional({
+        description:
+            'Virgülle ayrılmış çoklu kıta kodları veya adları (örn. EUROPE,ASIA)',
+        example: 'EUROPE,ASIA',
+    })
+    @IsOptional()
+    @IsString()
+    @MaxLength(256)
+    continents?: string;
 
     @ApiPropertyOptional({
         description: 'Dil kodu (örn. tr, en)',

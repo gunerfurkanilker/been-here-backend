@@ -1,14 +1,47 @@
 import 'reflect-metadata';
-import { BadRequestException } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import {
+    BadRequestException,
+    Global,
+    Module,
+    NotFoundException,
+} from '@nestjs/common';
+import { getQueueToken } from '@nestjs/bullmq';
+import { PATH_METADATA } from '@nestjs/common/constants';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { Test } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
+import { DataSource } from 'typeorm';
 import { PlaceStatus, RouteStatus, SubscriptionTier } from '../../common/enums';
+import {
+    APPROVED_CURATED_GOOGLE_TYPES_ARRAY,
+    EXCLUDED_NON_CURATED_GOOGLE_TYPES_ARRAY,
+    HARD_EXCLUDED_PRIMARY_GOOGLE_TYPES_ARRAY,
+    HIGH_VALUE_LANDMARK_TYPES_ARRAY,
+} from '../../common/constants/place-types.constants';
+import { GeographyService } from '../geography/geography.service';
+import { RouteStop } from '../routes/entities/route-stop.entity';
+import { Route } from '../routes/entities/route.entity';
 import { User } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
+import { PLACE_REFRESH_QUEUE } from './constants/places.constants';
 import { PlacesFeedQueryDto, SearchPlacesQueryDto } from './dto/places.dto';
+import { PlaceListItem } from './entities/place-list-item.entity';
+import { PlaceList } from './entities/place-list.entity';
 import { Place } from './entities/place.entity';
+import { PlaceEnrichmentMapper } from './mappers/place-enrichment.mapper';
+import { PlaceListsController } from './place-lists.controller';
+import { PlaceRefreshProcessor } from './place-refresh.processor';
+import { PlacesController } from './places.controller';
+import { PlacesModule } from './places.module';
 import { PlacesService } from './places.service';
+import { PlaceCandidatePolicy } from './policies/place-candidate.policy';
+import { PlaceAiOverviewService } from './services/place-ai-overview.service';
+import { PlaceAutoSeedService } from './services/place-auto-seed.service';
+import { PlaceGoogleSyncService } from './services/place-google-sync.service';
+import { PlaceListsService } from './services/place-lists.service';
+import { PlaceRelationsService } from './services/place-relations.service';
 
 interface MockQbCall {
     clause: string;
@@ -88,6 +121,7 @@ function makePlace(overrides: Partial<Place> = {}): Place {
         category_label: 'Tarihi & Manzara',
         average_rating: 4.9,
         verified_visit_count: 184,
+        estimated_duration_minutes: 90,
         photo_urls: ['https://cdn.example.com/amintas-1.jpg'],
         media_gallery: [
             {
@@ -103,6 +137,7 @@ function makePlace(overrides: Partial<Place> = {}): Place {
         status: PlaceStatus.ACTIVE,
         opening_hours: null,
         raw_google_payload: null,
+        ai_overview_translations: {},
         last_synced_at: new Date(),
         created_at: new Date(),
         updated_at: new Date(),
@@ -112,10 +147,10 @@ function makePlace(overrides: Partial<Place> = {}): Place {
 
 describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sync', () => {
     describe('enrichPlaceDiscoveryFields & resolveCategoryLabel', () => {
-        let placesService: PlacesService;
+        let enrichmentMapper: PlaceEnrichmentMapper;
 
         beforeEach(() => {
-            placesService = new PlacesService({} as never, new ConfigService());
+            enrichmentMapper = new PlaceEnrichmentMapper();
         });
 
         it('enriches continent, country_name, numeric rating/visit count, photo_urls fallback, photo_authors, distance_km and related_route_ids', () => {
@@ -141,7 +176,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 ],
             });
 
-            const enriched = placesService.enrichPlaceDiscoveryFields(
+            const enriched = enrichmentMapper.enrichPlaceDiscoveryFields(
                 placeFromDb,
                 {
                     distanceKm: 12.45,
@@ -181,7 +216,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             });
 
             const enrichedStay =
-                placesService.enrichPlaceDiscoveryFields(stayPlace);
+                enrichmentMapper.enrichPlaceDiscoveryFields(stayPlace);
 
             expect(enrichedStay.continent).toBe('EUROPE');
             expect(enrichedStay.country_name).toBeNull();
@@ -194,7 +229,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             expect(enrichedStay.related_route_ids).toEqual([]);
 
             expect(
-                placesService.resolveCategoryLabel({
+                enrichmentMapper.resolveCategoryLabel({
                     category_label: null,
                     ui_category: 'ACTIVITY',
                     google_types: [],
@@ -205,7 +240,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
 
     describe('getRelatedPublishedRouteIdsMap', () => {
         it('returns empty map safely when route repositories are absent', async () => {
-            const serviceWithoutRoutes = new PlacesService(
+            const serviceWithoutRoutes = new PlaceRelationsService(
                 {} as never,
                 new ConfigService(),
             );
@@ -235,13 +270,9 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 ]),
             };
 
-            const service = new PlacesService(
+            const service = new PlaceRelationsService(
                 {} as never,
                 new ConfigService(),
-                undefined,
-                undefined,
-                undefined,
-                undefined,
                 routeRepo as never,
                 routeStopRepo as never,
             );
@@ -281,10 +312,8 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 ])
                 .mockResolvedValueOnce([]);
 
-            const service = new PlacesService(
+            const service = new PlaceListsService(
                 {} as never,
-                new ConfigService(),
-                undefined,
                 {
                     find: jest.fn().mockResolvedValue(lists),
                 } as never,
@@ -292,6 +321,8 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                     find: placeListItemFindMock,
                 } as never,
                 new UsersService({} as never),
+                new ConfigService(),
+                new PlaceEnrichmentMapper(),
             );
 
             const freeUser = {
@@ -327,9 +358,13 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 ),
             };
 
-            const service = new PlacesService(
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
+            const service = new PlaceGoogleSyncService(
                 placeRepo as never,
                 new ConfigService(),
+                enrichmentMapper,
+                candidatePolicy,
             );
 
             const saved = await service.upsertSingleGoogleCandidate(
@@ -440,15 +475,31 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 ]),
             };
 
-            const service = new PlacesService(
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
+            const configService = new ConfigService();
+            const placeRelationsService = new PlaceRelationsService(
                 placeRepo as never,
-                new ConfigService(),
-                undefined,
-                undefined,
-                placeListItemRepo as never,
-                undefined,
+                configService,
                 routeRepo as never,
                 routeStopRepo as never,
+            );
+            const placeListsService = new PlaceListsService(
+                placeRepo as never,
+                undefined as never,
+                placeListItemRepo as never,
+                undefined as never,
+                configService,
+                enrichmentMapper,
+                placeRelationsService,
+            );
+            const service = new PlacesService(
+                placeRepo as never,
+                configService,
+                enrichmentMapper,
+                candidatePolicy,
+                placeRelationsService,
+                placeListsService,
             );
 
             const response = await service.searchPlaces(
@@ -513,9 +564,13 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 findOne: jest.fn().mockResolvedValue(place),
             };
 
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
             const service = new PlacesService(
                 placeRepo as never,
                 new ConfigService(),
+                enrichmentMapper,
+                candidatePolicy,
             );
 
             const feed = await service.getPersonalizedPlacesFeed({
@@ -562,9 +617,13 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 findOne: jest.fn().mockResolvedValue(place),
             };
 
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
             const service = new PlacesService(
                 placeRepo as never,
                 new ConfigService(),
+                enrichmentMapper,
+                candidatePolicy,
             );
 
             const feed = await service.getPersonalizedPlacesFeed({
@@ -762,9 +821,13 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                     } as Response);
                 });
 
-            const service = new PlacesService(
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
+            const service = new PlaceGoogleSyncService(
                 placeRepo as never,
                 new ConfigService({ googlePlaces: { apiKey } }),
+                enrichmentMapper,
+                candidatePolicy,
             );
 
             const results = await service.fetchAndUpsertFromGoogle({
@@ -885,9 +948,13 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 } as Response);
             });
 
-            const service = new PlacesService(
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
+            const service = new PlaceGoogleSyncService(
                 placeRepo as never,
                 new ConfigService({ googlePlaces: { apiKey } }),
+                enrichmentMapper,
+                candidatePolicy,
             );
 
             const results = await service.fetchAndUpsertFromGoogle({
@@ -922,11 +989,15 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 text: () => Promise.resolve('API key invalid'),
             } as unknown as Response);
 
-            const serviceWithKey = new PlacesService(
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
+            const serviceWithKey = new PlaceGoogleSyncService(
                 placeRepo as never,
                 new ConfigService({
                     googlePlaces: { apiKey: 'configured-key' },
                 }),
+                enrichmentMapper,
+                candidatePolicy,
             );
 
             await expect(
@@ -963,9 +1034,13 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 save: jest.fn((entity: Place) => Promise.resolve(entity)),
             };
 
-            const service = new PlacesService(
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
+            const service = new PlaceGoogleSyncService(
                 placeRepo as never,
                 new ConfigService(),
+                enrichmentMapper,
+                candidatePolicy,
             );
 
             const updated = await service.upsertSingleGoogleCandidate(
@@ -1092,9 +1167,13 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 } as Response);
             });
 
-            const service = new PlacesService(
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
+            const service = new PlaceGoogleSyncService(
                 placeRepo as never,
                 new ConfigService({ googlePlaces: { apiKey } }),
+                enrichmentMapper,
+                candidatePolicy,
             );
 
             const refreshed =
@@ -1137,9 +1216,13 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
 
             const fetchSpy = jest.spyOn(global, 'fetch');
 
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
             const service = new PlacesService(
                 placeRepo as never,
                 new ConfigService({ googlePlaces: { apiKey } }),
+                enrichmentMapper,
+                candidatePolicy,
             );
 
             const feed = await service.getPersonalizedPlacesFeed({
@@ -1152,6 +1235,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             expect(placeRepo.query).toHaveBeenCalledTimes(1);
             expect(placeRepo.query).toHaveBeenCalledWith(
                 expect.stringContaining("google_place_id LIKE 'ChIJ_mock_%'"),
+                expect.any(Array),
             );
             // Feed must NEVER call Google Places API automatically
             expect(fetchSpy).not.toHaveBeenCalled();
@@ -1182,24 +1266,28 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 ),
             };
 
-            const service = new PlacesService(
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
+            const service = new PlaceGoogleSyncService(
                 placeRepo as never,
                 new ConfigService({ googlePlaces: { apiKey } }),
+                enrichmentMapper,
+                candidatePolicy,
             );
 
             expect(
-                service.isVenuePlaceCandidate({
+                candidatePolicy.isVenuePlaceCandidate({
                     types: ['neighborhood', 'political'],
                     primaryType: 'neighborhood',
                 }),
             ).toBe(false);
             expect(
-                service.isVenuePlaceCandidate({
+                candidatePolicy.isVenuePlaceCandidate({
                     types: ['locality', 'political'],
                 }),
             ).toBe(false);
             expect(
-                service.isVenuePlaceCandidate({
+                candidatePolicy.isVenuePlaceCandidate({
                     types: [
                         'fountain',
                         'tourist_attraction',
@@ -1465,9 +1553,13 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 } as Response);
             });
 
-            const service = new PlacesService(
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
+            const service = new PlaceGoogleSyncService(
                 placeRepo as never,
                 new ConfigService({ googlePlaces: { apiKey } }),
+                enrichmentMapper,
+                candidatePolicy,
             );
 
             const results = await service.fetchAndUpsertFromGoogle({
@@ -1515,9 +1607,13 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 createQueryBuilder: jest.fn(() => qb),
             };
 
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
             const service = new PlacesService(
                 placeRepo as never,
                 new ConfigService(),
+                enrichmentMapper,
+                candidatePolicy,
             );
 
             const nearbyResult = await service.findNearbyContextual(
@@ -1545,14 +1641,18 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 ),
             };
 
-            const service = new PlacesService(
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
+            const service = new PlaceGoogleSyncService(
                 placeRepo as never,
                 new ConfigService({ googlePlaces: { apiKey } }),
+                enrichmentMapper,
+                candidatePolicy,
             );
 
             // Commercial / retail exclusion ("White House Moda" in İzmir)
             expect(
-                service.isVenuePlaceCandidate({
+                candidatePolicy.isVenuePlaceCandidate({
                     primaryType: 'clothing_store',
                     types: [
                         'clothing_store',
@@ -1565,21 +1665,21 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 }),
             ).toBe(false);
 
-            // Gray Area #1: Shopping malls & bookstores require landmark tags; local markets are allowed directly
+            // Gray Area #1: Shopping malls, bookstores & generic markets require landmark tags; bazaars / flea markets are allowed directly
             expect(
-                service.isVenuePlaceCandidate({
+                candidatePolicy.isVenuePlaceCandidate({
                     primaryType: 'shopping_mall',
                     types: ['shopping_mall', 'point_of_interest'],
                 }),
             ).toBe(false);
             expect(
-                service.isVenuePlaceCandidate({
+                candidatePolicy.isVenuePlaceCandidate({
                     primaryType: 'book_store',
                     types: ['book_store', 'store', 'point_of_interest'],
                 }),
             ).toBe(false);
             expect(
-                service.isVenuePlaceCandidate({
+                candidatePolicy.isVenuePlaceCandidate({
                     primaryType: 'shopping_mall',
                     types: [
                         'shopping_mall',
@@ -1589,54 +1689,60 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 }),
             ).toBe(true);
             expect(
-                service.isVenuePlaceCandidate({
+                candidatePolicy.isVenuePlaceCandidate({
                     primaryType: 'market',
                     types: ['market', 'point_of_interest'],
+                }),
+            ).toBe(false);
+            expect(
+                candidatePolicy.isVenuePlaceCandidate({
+                    primaryType: 'bazaar',
+                    types: ['bazaar', 'point_of_interest'],
                 }),
             ).toBe(true);
 
             // Gray Area #2: Places of worship require landmark tag OR >= 50 reviews
             expect(
-                service.isVenuePlaceCandidate({
+                candidatePolicy.isVenuePlaceCandidate({
                     primaryType: 'mosque',
                     types: ['mosque', 'place_of_worship'],
                     userRatingCount: 10,
                 }),
             ).toBe(false);
             expect(
-                service.isVenuePlaceCandidate({
+                candidatePolicy.isVenuePlaceCandidate({
                     primaryType: 'mosque',
                     types: ['mosque', 'place_of_worship'],
                     userRatingCount: 120,
                 }),
             ).toBe(true);
             expect(
-                service.isVenuePlaceCandidate({
+                candidatePolicy.isVenuePlaceCandidate({
                     primaryType: 'cathedral',
                     types: ['cathedral', 'tourist_attraction'],
                     userRatingCount: 15,
                 }),
             ).toBe(true);
 
-            // Gray Area #3: Stadium, Arena, and University are allowed
+            // Gray Area #3: Stadium & Arena are allowed; generic University without landmark tag is rejected
             expect(
-                service.isVenuePlaceCandidate({
+                candidatePolicy.isVenuePlaceCandidate({
                     primaryType: 'stadium',
                     types: ['stadium', 'point_of_interest'],
                 }),
             ).toBe(true);
             expect(
-                service.isVenuePlaceCandidate({
+                candidatePolicy.isVenuePlaceCandidate({
                     primaryType: 'arena',
                     types: ['arena', 'event_venue'],
                 }),
             ).toBe(true);
             expect(
-                service.isVenuePlaceCandidate({
+                candidatePolicy.isVenuePlaceCandidate({
                     primaryType: 'university',
                     types: ['university', 'point_of_interest'],
                 }),
-            ).toBe(true);
+            ).toBe(false);
 
             // End-to-end "White House" search: first call returns "White House Moda" (clothing_store),
             // which is rejected, triggering automatic tourist_attraction retry that returns The White House (US)
@@ -1845,13 +1951,13 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 } as Response);
             });
 
-            const service = new PlacesService(
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
+            const service = new PlaceGoogleSyncService(
                 placeRepo as never,
                 new ConfigService({ googlePlaces: { apiKey } }),
-                undefined,
-                undefined,
-                undefined,
-                undefined,
+                enrichmentMapper,
+                candidatePolicy,
                 undefined,
                 undefined,
                 geographyService as never,
@@ -1913,11 +2019,22 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 save: saveMock,
             };
 
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
+            const configService = new ConfigService({
+                googlePlaces: { apiKey: 'photo-filter-key' },
+            });
             const service = new PlacesService(
                 placeRepo as never,
-                new ConfigService({
-                    googlePlaces: { apiKey: 'photo-filter-key' },
-                }),
+                configService,
+                enrichmentMapper,
+                candidatePolicy,
+            );
+            const googleSyncService = new PlaceGoogleSyncService(
+                placeRepo as never,
+                configService,
+                enrichmentMapper,
+                candidatePolicy,
             );
 
             const searchRes = await service.searchPlaces({
@@ -2032,15 +2149,1756 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             });
 
             placeRepo.findOne.mockResolvedValue(null);
-            const googleResults = await service.fetchAndUpsertFromGoogle({
-                query: 'Müze',
-                lang: 'tr',
-            });
+            const googleResults =
+                await googleSyncService.fetchAndUpsertFromGoogle({
+                    query: 'Müze',
+                    lang: 'tr',
+                });
 
             expect(googleResults).toHaveLength(1);
             expect(googleResults[0].google_place_id).toBe('ChIJ_valid_photo_3');
             expect(createMock).toHaveBeenCalledTimes(1);
             expect(saveMock).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('estimated_duration_minutes — category/type defaults, upsert & JSON output', () => {
+        it('resolves category-based and google_types-based default estimated_duration_minutes and respects explicit values', () => {
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+
+            expect(
+                enrichmentMapper.resolveEstimatedDurationMinutes({
+                    ui_category: 'FOOD',
+                    google_types: ['restaurant'],
+                }),
+            ).toBe(60);
+
+            expect(
+                enrichmentMapper.resolveEstimatedDurationMinutes({
+                    ui_category: 'ACCOMMODATION',
+                    google_types: ['hotel'],
+                }),
+            ).toBe(60);
+
+            expect(
+                enrichmentMapper.resolveEstimatedDurationMinutes({
+                    ui_category: 'STAY',
+                    google_types: ['boutique_hotel'],
+                }),
+            ).toBe(60);
+
+            expect(
+                enrichmentMapper.resolveEstimatedDurationMinutes({
+                    ui_category: 'ACTIVITY',
+                    google_types: ['hiking_area'],
+                }),
+            ).toBe(120);
+
+            expect(
+                enrichmentMapper.resolveEstimatedDurationMinutes({
+                    ui_category: 'DESTINATION',
+                    google_types: ['historical_landmark'],
+                }),
+            ).toBe(90);
+
+            expect(
+                enrichmentMapper.resolveEstimatedDurationMinutes({
+                    ui_category: 'DESTINATION',
+                    google_types: ['museum', 'tourist_attraction'],
+                }),
+            ).toBe(150);
+
+            expect(
+                enrichmentMapper.resolveEstimatedDurationMinutes({
+                    ui_category: 'ACTIVITY',
+                    google_types: ['theme_park'],
+                }),
+            ).toBe(150);
+
+            // Müze içindeki kafe/restoran FOOD kategorisinde kaldığı için 60 dk atanır
+            expect(
+                enrichmentMapper.resolveEstimatedDurationMinutes({
+                    ui_category: 'FOOD',
+                    google_types: ['cafe', 'museum'],
+                }),
+            ).toBe(60);
+
+            // Açıkça verilen süre korunur
+            expect(
+                enrichmentMapper.resolveEstimatedDurationMinutes({
+                    estimated_duration_minutes: 45,
+                    ui_category: 'DESTINATION',
+                    google_types: ['museum'],
+                }),
+            ).toBe(45);
+        });
+
+        it('assigns category-aware estimated_duration_minutes on upsertSingleGoogleCandidate and exposes it in enrichPlaceDiscoveryFields / search / feed / findById', async () => {
+            const placeRepo = {
+                findOne: jest.fn().mockResolvedValue(null),
+                create: jest.fn((entity: Partial<Place>) => ({
+                    id: 'place-created-duration',
+                    ...entity,
+                })),
+                save: jest.fn((entity: Partial<Place>) =>
+                    Promise.resolve({
+                        id: 'place-created-duration',
+                        ...entity,
+                    }),
+                ),
+            };
+
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
+            const service = new PlaceGoogleSyncService(
+                placeRepo as never,
+                new ConfigService(),
+                enrichmentMapper,
+                candidatePolicy,
+            );
+
+            // 1. Museum -> 150 dk
+            const museum = await service.upsertSingleGoogleCandidate(
+                {
+                    google_place_id: 'ChIJ_museum_dur',
+                    name: 'Efes Müzesi',
+                    lat: 37.949,
+                    lng: 27.367,
+                    country_code: 'TR',
+                    city: 'İzmir',
+                    types: ['museum', 'tourist_attraction'],
+                    photo_urls: ['https://cdn.example.com/efes.jpg'],
+                    raw_payload: {},
+                },
+                'tr',
+            );
+            expect(museum.estimated_duration_minutes).toBe(150);
+
+            // 2. Restaurant (FOOD) -> 60 dk
+            const restaurant = await service.upsertSingleGoogleCandidate(
+                {
+                    google_place_id: 'ChIJ_food_dur',
+                    name: 'Sahil Balıkçısı',
+                    lat: 38.43,
+                    lng: 27.14,
+                    country_code: 'TR',
+                    city: 'İzmir',
+                    types: ['seafood_restaurant', 'restaurant'],
+                    photo_urls: ['https://cdn.example.com/fish.jpg'],
+                    raw_payload: {},
+                },
+                'tr',
+            );
+            expect(restaurant.estimated_duration_minutes).toBe(60);
+
+            // 3. Explicit duration on candidate overrides default
+            const customPlace = await service.upsertSingleGoogleCandidate(
+                {
+                    google_place_id: 'ChIJ_custom_dur',
+                    name: 'Özel Atölye',
+                    lat: 38.44,
+                    lng: 27.15,
+                    country_code: 'TR',
+                    city: 'İzmir',
+                    types: ['hiking_area'],
+                    estimated_duration_minutes: 180,
+                    photo_urls: ['https://cdn.example.com/workshop.jpg'],
+                    raw_payload: {},
+                },
+                'tr',
+            );
+            expect(customPlace.estimated_duration_minutes).toBe(180);
+
+            // 4. enrichPlaceDiscoveryFields preserves entity value and falls back to 90 when missing
+            const enrichedWithValue =
+                enrichmentMapper.enrichPlaceDiscoveryFields(
+                    makePlace({ estimated_duration_minutes: 150 }),
+                );
+            expect(enrichedWithValue.estimated_duration_minutes).toBe(150);
+
+            const legacyPlaceWithoutDuration = makePlace({
+                estimated_duration_minutes: undefined as unknown as number,
+            });
+            const enrichedFallback =
+                enrichmentMapper.enrichPlaceDiscoveryFields(
+                    legacyPlaceWithoutDuration,
+                );
+            expect(enrichedFallback.estimated_duration_minutes).toBe(90);
+
+            // 5. JSON responses of searchPlaces, getPersonalizedPlacesFeed and findById include estimated_duration_minutes
+            const place120 = makePlace({
+                id: 'place-activity-120',
+                ui_category: 'ACTIVITY',
+                estimated_duration_minutes: 120,
+            });
+            const { qb } = createMockPlaceQueryBuilder([place120]);
+            const queryRepo = {
+                createQueryBuilder: jest.fn(() => qb),
+                findOne: jest.fn().mockResolvedValue(place120),
+            };
+            const queryService = new PlacesService(
+                queryRepo as never,
+                new ConfigService(),
+                enrichmentMapper,
+                candidatePolicy,
+            );
+
+            const searchRes = await queryService.searchPlaces({
+                search_mode: 'GLOBAL',
+            });
+            expect(searchRes.items[0].estimated_duration_minutes).toBe(120);
+
+            const feedRes = await queryService.getPersonalizedPlacesFeed({
+                page: 1,
+                limit: 10,
+            });
+            expect(feedRes.items[0].estimated_duration_minutes).toBe(120);
+
+            const detailRes = await queryService.findById(
+                'place-activity-120',
+                false,
+            );
+            expect(detailRes.estimated_duration_minutes).toBe(120);
+        });
+    });
+
+    describe('Strict Curated Allowlist & Safe Parameterized DB Cleanup', () => {
+        it('rejects hard-excluded and non-curated primaryTypes (including picnic_ground with tourist_attraction, fast_food_restaurant, bowling_alley, park, library, university, spa, night_club)', () => {
+            const candidatePolicy = new PlaceCandidatePolicy(
+                new PlaceEnrichmentMapper(),
+            );
+
+            // Hard-excluded primaryType: rejected even if Google attaches tourist_attraction
+            expect(
+                candidatePolicy.isVenuePlaceCandidate({
+                    primaryType: 'picnic_ground',
+                    types: ['picnic_ground', 'tourist_attraction', 'park'],
+                }),
+            ).toBe(false);
+
+            expect(
+                candidatePolicy.isVenuePlaceCandidate({
+                    primaryType: 'dog_park',
+                    types: ['dog_park', 'park', 'tourist_attraction'],
+                }),
+            ).toBe(false);
+
+            const hardExcludedCases = [
+                'bowling_alley',
+                'movie_theater',
+                'tour_agency',
+                'fast_food_restaurant',
+                'meal_delivery',
+                'food_court',
+            ];
+            for (const primaryType of hardExcludedCases) {
+                expect(
+                    candidatePolicy.isVenuePlaceCandidate({
+                        primaryType,
+                        types: [primaryType, 'tourist_attraction'],
+                    }),
+                ).toBe(false);
+            }
+
+            // Non-curated primaryType without high-value landmark: rejected
+            const nonCuratedCases = [
+                'park',
+                'library',
+                'university',
+                'city_hall',
+                'farmers_market',
+                'market',
+                'spa',
+                'night_club',
+            ];
+            for (const primaryType of nonCuratedCases) {
+                expect(
+                    candidatePolicy.isVenuePlaceCandidate({
+                        primaryType,
+                        types: [primaryType, 'point_of_interest'],
+                    }),
+                ).toBe(false);
+            }
+
+            // Without primaryType, non-curated types / dangerous _park & _garden wildcards must NOT pass
+            expect(
+                candidatePolicy.isVenuePlaceCandidate({
+                    types: ['picnic_ground', 'park', 'point_of_interest'],
+                }),
+            ).toBe(false);
+            expect(
+                candidatePolicy.isVenuePlaceCandidate({
+                    types: [
+                        'dog_park',
+                        'community_garden',
+                        'fast_food_restaurant',
+                    ],
+                }),
+            ).toBe(false);
+        });
+
+        it('accepts landmark exceptions, real restaurants carrying secondary food/meal_takeaway tags, and all curated allowlist venue types', () => {
+            const candidatePolicy = new PlaceCandidatePolicy(
+                new PlaceEnrichmentMapper(),
+            );
+
+            // Landmark exception: historic park with historical_landmark + tourist_attraction
+            expect(
+                candidatePolicy.isVenuePlaceCandidate({
+                    primaryType: 'park',
+                    types: [
+                        'park',
+                        'historical_landmark',
+                        'tourist_attraction',
+                    ],
+                }),
+            ).toBe(true);
+
+            // Real restaurant carrying secondary food & meal_takeaway tags
+            expect(
+                candidatePolicy.isVenuePlaceCandidate({
+                    primaryType: 'turkish_restaurant',
+                    types: [
+                        'turkish_restaurant',
+                        'restaurant',
+                        'food',
+                        'meal_takeaway',
+                    ],
+                }),
+            ).toBe(true);
+
+            // Approved curated venue types
+            const approvedVenueTypes = [
+                'national_park',
+                'botanical_garden',
+                'museum',
+                'archaeological_site',
+                'beach',
+                'bazaar',
+                'flea_market',
+                'hiking_area',
+                'aquarium',
+                'hammam',
+                'stadium',
+                'cafe',
+                'winery',
+            ];
+            for (const type of approvedVenueTypes) {
+                expect(
+                    candidatePolicy.isVenuePlaceCandidate({
+                        primaryType: type,
+                        types: [type, 'point_of_interest'],
+                    }),
+                ).toBe(true);
+            }
+        });
+
+        it('executes parameterized cleanUnreferencedMockPlacesOnce SQL targeting non-curated records while protecting route_stops and place_list_items', async () => {
+            const { qb } = createMockPlaceQueryBuilder([]);
+            const queryMock = jest.fn().mockResolvedValue([]);
+            const placeRepo = {
+                query: queryMock,
+                createQueryBuilder: jest.fn(() => qb),
+            };
+
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
+            const service = new PlacesService(
+                placeRepo as never,
+                new ConfigService({
+                    googlePlaces: { apiKey: 'cleanup-test-key' },
+                }),
+                enrichmentMapper,
+                candidatePolicy,
+            );
+
+            await service.searchPlaces({ search_mode: 'GLOBAL' });
+
+            expect(queryMock).toHaveBeenCalledTimes(1);
+            const [sql, params] = queryMock.mock.calls[0] as [
+                string,
+                unknown[],
+            ];
+
+            // Targets hard-excluded primaryType ($1), non-curated primaryType ($2) without landmarks ($3),
+            // and google_types arrays lacking any approved curated type ($4) or approved pattern suffix
+            expect(sql).toContain(
+                "LOWER(COALESCE(raw_google_payload->>'primaryType', '')) = ANY($1::text[])",
+            );
+            expect(sql).toContain(
+                "LOWER(COALESCE(raw_google_payload->>'primaryType', '')) = ANY($2::text[])",
+            );
+            expect(sql).toContain('LOWER(lm) = ANY($3::text[])');
+            expect(sql).toContain('LOWER(elem) = ANY($4::text[])');
+            expect(sql).toContain('NOT (LOWER(elem) = ANY($2::text[]))');
+            expect(sql).toContain(
+                "LOWER(elem) ~ '_(restaurant|cafe|bar|hotel|museum|beach|temple|shrine)$'",
+            );
+
+            // Strictly preserves any place referenced by route_stops or place_list_items
+            expect(sql).toContain(
+                'AND id NOT IN (SELECT place_id FROM route_stops WHERE place_id IS NOT NULL)',
+            );
+            expect(sql).toContain(
+                'AND id NOT IN (SELECT place_id FROM place_list_items WHERE place_id IS NOT NULL)',
+            );
+
+            // Parameterized arrays match single-source constants
+            expect(params).toHaveLength(4);
+            expect(params[0]).toEqual([
+                ...HARD_EXCLUDED_PRIMARY_GOOGLE_TYPES_ARRAY,
+            ]);
+            expect(params[1]).toEqual([
+                ...EXCLUDED_NON_CURATED_GOOGLE_TYPES_ARRAY,
+            ]);
+            expect(params[2]).toEqual([...HIGH_VALUE_LANDMARK_TYPES_ARRAY]);
+            expect(params[3]).toEqual([...APPROVED_CURATED_GOOGLE_TYPES_ARRAY]);
+        });
+    });
+
+    describe('seedTopRatedPlacesForLocations — Google Places API (New) v1 Auto-Seeder & Guardrails', () => {
+        const originalFetch = global.fetch;
+
+        const toUrlString = (input: string | URL | Request): string => {
+            if (typeof input === 'string') return input;
+            if (input instanceof URL) return input.toString();
+            return input.url;
+        };
+
+        const parseBody = (body?: BodyInit | null): Record<string, unknown> => {
+            if (typeof body !== 'string' || !body.trim()) {
+                return {};
+            }
+            return JSON.parse(body) as Record<string, unknown>;
+        };
+
+        const buildGooglePlace = (
+            index: number,
+            overrides: Record<string, unknown> = {},
+        ) => ({
+            id: `ChIJ_lisbon_${index}`,
+            displayName: {
+                text: `Lisbon Landmark ${index}`,
+                languageCode: 'tr',
+            },
+            location: {
+                // Her mekanı ~1.1km+ aralıkla koy ki near-duplicate olmasın
+                latitude: 38.7 + index * 0.02,
+                longitude: -9.15 - index * 0.02,
+            },
+            primaryType: 'historical_landmark',
+            primaryTypeDisplayName: { text: 'Tarihi Anıt', languageCode: 'tr' },
+            types: ['historical_landmark', 'tourist_attraction'],
+            businessStatus: 'OPERATIONAL',
+            rating: 4.6,
+            userRatingCount: 1000 + index * 100,
+            editorialSummary: {
+                text: `Lizbon simge mekanı ${index}.`,
+            },
+            addressComponents: [
+                {
+                    longText: 'Santa Maria Maior',
+                    shortText: 'Santa Maria Maior',
+                    types: ['sublocality_level_1', 'sublocality', 'political'],
+                },
+                {
+                    longText: 'Lisboa',
+                    shortText: 'Lisboa',
+                    types: ['locality', 'political'],
+                },
+                {
+                    longText: 'Portugal',
+                    shortText: 'PT',
+                    types: ['country', 'political'],
+                },
+            ],
+            photos: [
+                {
+                    name: `places/ChIJ_lisbon_${index}/photos/cover_1`,
+                    authorAttributions: [{ displayName: 'Gezgin Foto' }],
+                },
+                {
+                    name: `places/ChIJ_lisbon_${index}/photos/extra_2`,
+                    authorAttributions: [{ displayName: 'Gezgin Foto 2' }],
+                },
+                {
+                    name: `places/ChIJ_lisbon_${index}/photos/extra_3`,
+                },
+            ],
+            ...overrides,
+        });
+
+        const createInMemoryPlaceRepo = () => {
+            const store = new Map<string, Place>();
+            let seq = 1;
+            return {
+                store,
+                findOne: jest.fn(
+                    (opts?: {
+                        where?: { google_place_id?: string; id?: string };
+                    }) => {
+                        const gpId = opts?.where?.google_place_id;
+                        if (gpId) {
+                            return Promise.resolve(store.get(gpId) ?? null);
+                        }
+                        return Promise.resolve(null);
+                    },
+                ),
+                create: jest.fn((entity: Partial<Place>) => ({
+                    id: `place-auto-${seq++}`,
+                    ...entity,
+                })),
+                save: jest.fn((entity: Place) => {
+                    const persisted: Place = {
+                        ...entity,
+                        id: entity.id || `place-auto-${seq++}`,
+                    };
+                    if (persisted.google_place_id) {
+                        store.set(persisted.google_place_id, persisted);
+                    }
+                    return Promise.resolve(persisted);
+                }),
+            };
+        };
+
+        afterEach(() => {
+            global.fetch = originalFetch;
+            jest.restoreAllMocks();
+        });
+
+        it('returns NO_API_KEY and generates 0 places without calling fetch when Google API key is missing', async () => {
+            const placeRepo = createInMemoryPlaceRepo();
+            const fetchSpy = jest.spyOn(global, 'fetch');
+
+            const configService = new ConfigService({});
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
+            const googleSyncService = new PlaceGoogleSyncService(
+                placeRepo as never,
+                configService,
+                enrichmentMapper,
+                candidatePolicy,
+            );
+            const service = new PlaceAutoSeedService(
+                configService,
+                enrichmentMapper,
+                candidatePolicy,
+                googleSyncService,
+            );
+
+            const result = await service.seedTopRatedPlacesForLocations({
+                cities: ['Lizbon'],
+                countryCodes: ['PT'],
+            });
+
+            expect(result).toEqual({
+                seededCount: 0,
+                savedPlaces: [],
+                skippedReason: 'NO_API_KEY',
+            });
+            expect(fetchSpy).not.toHaveBeenCalled();
+            expect(placeRepo.save).not.toHaveBeenCalled();
+        });
+
+        it('returns NO_TARGETS when neither valid cities nor valid countryCodes are provided', async () => {
+            const placeRepo = createInMemoryPlaceRepo();
+            const fetchSpy = jest.spyOn(global, 'fetch');
+
+            const configService = new ConfigService({
+                googlePlaces: { apiKey: 'test-key' },
+            });
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
+            const googleSyncService = new PlaceGoogleSyncService(
+                placeRepo as never,
+                configService,
+                enrichmentMapper,
+                candidatePolicy,
+            );
+            const service = new PlaceAutoSeedService(
+                configService,
+                enrichmentMapper,
+                candidatePolicy,
+                googleSyncService,
+            );
+
+            const result = await service.seedTopRatedPlacesForLocations({
+                cities: ['  ', 'ALL', 'Tümü'],
+                countryCodes: [''],
+            });
+
+            expect(result).toEqual({
+                seededCount: 0,
+                savedPlaces: [],
+                skippedReason: 'NO_TARGETS',
+            });
+            expect(fetchSpy).not.toHaveBeenCalled();
+        });
+
+        it('queries all 6 official Table A categories with required headers/params, filters non-curated/low-rated/closed/foreign places, sorts by userRatingCount DESC, caps at 50 places with 1 photo each, and maps canonical city name', async () => {
+            const apiKey = 'secret-seed-key';
+            const placeRepo = createInMemoryPlaceRepo();
+            const geographyService = {
+                ensureGeographyFromPlace: jest
+                    .fn()
+                    .mockResolvedValue(undefined),
+            };
+
+            const searchBodies: Record<string, unknown>[] = [];
+            const photoCallUrls: string[] = [];
+
+            // 60 geçerli mekan + kürasyon dışı / düşük puanlı / kapalı / başka ülke / near-duplicate mekanlar üret
+            const categoryPools: Record<string, unknown[]> = {
+                tourist_attraction: [
+                    // 10 geçerli (en yüksek userRatingCount: 51000..60000)
+                    ...Array.from({ length: 10 }, (_, idx) =>
+                        buildGooglePlace(idx + 1, {
+                            primaryType: 'tourist_attraction',
+                            types: ['tourist_attraction', 'landmark'],
+                            userRatingCount: 51000 + idx * 1000,
+                            rating: 4.8,
+                        }),
+                    ),
+                    // Elenecek #1: rating < 4.0
+                    buildGooglePlace(901, {
+                        id: 'ChIJ_low_rating',
+                        displayName: { text: 'Düşük Puanlı Nokta' },
+                        rating: 3.9,
+                        userRatingCount: 999999,
+                    }),
+                    // Elenecek #2: CLOSED_PERMANENTLY
+                    buildGooglePlace(902, {
+                        id: 'ChIJ_closed_perm',
+                        displayName: { text: 'Kalıcı Kapalı Anıt' },
+                        businessStatus: 'CLOSED_PERMANENTLY',
+                        rating: 4.9,
+                        userRatingCount: 999998,
+                    }),
+                    // Elenecek #3: picnic_ground (hard excluded, tourist_attraction taşısa bile)
+                    buildGooglePlace(903, {
+                        id: 'ChIJ_picnic',
+                        displayName: { text: 'Piknik Alanı' },
+                        primaryType: 'picnic_ground',
+                        types: ['picnic_ground', 'tourist_attraction'],
+                        rating: 4.8,
+                        userRatingCount: 999997,
+                    }),
+                    // Elenecek #4: hotel (konaklama Swipe Deck'te elenir)
+                    buildGooglePlace(904, {
+                        id: 'ChIJ_hotel',
+                        displayName: { text: 'Lizbon Grand Otel' },
+                        primaryType: 'hotel',
+                        types: ['hotel', 'lodging'],
+                        rating: 4.9,
+                        userRatingCount: 999996,
+                    }),
+                    // Elenecek #5: supermarket (ticari mağaza)
+                    buildGooglePlace(905, {
+                        id: 'ChIJ_supermarket',
+                        displayName: { text: 'Pingo Doce Market' },
+                        primaryType: 'supermarket',
+                        types: ['supermarket', 'grocery_store'],
+                        rating: 4.5,
+                        userRatingCount: 999995,
+                    }),
+                    // Elenecek #6: başka ülkeden alakasız sonuç (BR != PT)
+                    buildGooglePlace(906, {
+                        id: 'ChIJ_wrong_country',
+                        displayName: { text: 'Lisboa Bar Brasil' },
+                        rating: 4.9,
+                        userRatingCount: 999994,
+                        addressComponents: [
+                            {
+                                longText: 'São Paulo',
+                                shortText: 'São Paulo',
+                                types: ['locality'],
+                            },
+                            {
+                                longText: 'Brazil',
+                                shortText: 'BR',
+                                types: ['country'],
+                            },
+                        ],
+                    }),
+                    // Elenecek #7: fotoğrafsız mekan
+                    buildGooglePlace(907, {
+                        id: 'ChIJ_no_photo',
+                        displayName: { text: 'Fotoğrafsız Anıt' },
+                        photos: [],
+                        rating: 4.9,
+                        userRatingCount: 999993,
+                    }),
+                ],
+                historical_landmark: [
+                    // 10 geçerli (userRatingCount: 41000..50000)
+                    ...Array.from({ length: 10 }, (_, idx) =>
+                        buildGooglePlace(idx + 11, {
+                            primaryType: 'historical_landmark',
+                            types: [
+                                'historical_landmark',
+                                'tourist_attraction',
+                            ],
+                            userRatingCount: 41000 + idx * 1000,
+                            rating: 4.7,
+                        }),
+                    ),
+                    // Duplicate google_place_id (ChIJ_lisbon_1 tekrar geldi — tekilleştirilmeli)
+                    buildGooglePlace(1, {
+                        primaryType: 'historical_landmark',
+                        types: ['historical_landmark'],
+                        userRatingCount: 51000,
+                    }),
+                    // Near-duplicate (ChIJ_lisbon_11 ile aynı koordinat ve çekirdek isim, daha düşük oy)
+                    buildGooglePlace(908, {
+                        id: 'ChIJ_near_dup_11',
+                        displayName: { text: 'Lisbon Landmark 11 Tarihi' },
+                        location: {
+                            latitude: 38.7 + 11 * 0.02 + 0.0005,
+                            longitude: -9.15 - 11 * 0.02,
+                        },
+                        userRatingCount: 500,
+                    }),
+                ],
+                museum: Array.from({ length: 10 }, (_, idx) =>
+                    buildGooglePlace(idx + 21, {
+                        primaryType: 'museum',
+                        types: ['museum', 'tourist_attraction'],
+                        userRatingCount: 31000 + idx * 1000,
+                        rating: 4.6,
+                    }),
+                ),
+                park: [
+                    // 10 geçerli (tarihi/turistik simge park — userRatingCount: 21000..30000)
+                    ...Array.from({ length: 10 }, (_, idx) =>
+                        buildGooglePlace(idx + 31, {
+                            primaryType: 'park',
+                            types: ['park', 'tourist_attraction'],
+                            userRatingCount: 21000 + idx * 1000,
+                            rating: 4.5,
+                        }),
+                    ),
+                    // Elenecek #8: sıradan mahalle parkı (landmark etiketi yok)
+                    buildGooglePlace(909, {
+                        id: 'ChIJ_ordinary_park',
+                        displayName: { text: 'Sıradan Mahalle Parkı' },
+                        primaryType: 'park',
+                        types: ['park', 'point_of_interest'],
+                        rating: 4.5,
+                        userRatingCount: 999990,
+                    }),
+                ],
+                restaurant: Array.from({ length: 10 }, (_, idx) =>
+                    buildGooglePlace(idx + 41, {
+                        primaryType: 'restaurant',
+                        types: ['restaurant', 'portuguese_restaurant'],
+                        userRatingCount: 11000 + idx * 1000,
+                        rating: 4.4,
+                    }),
+                ),
+                cafe: Array.from({ length: 10 }, (_, idx) =>
+                    buildGooglePlace(idx + 51, {
+                        primaryType: 'cafe',
+                        types: ['cafe', 'bakery'],
+                        // En düşük userRatingCount: 1000..10000 -> ilk 50'nin dışında kalmalı!
+                        userRatingCount: 1000 + idx * 1000,
+                        rating: 4.3,
+                    }),
+                ),
+            };
+
+            const fetchSpy = jest
+                .spyOn(global, 'fetch')
+                .mockImplementation((input, init) => {
+                    const url = toUrlString(input);
+                    const headers = (init?.headers ?? {}) as Record<
+                        string,
+                        string
+                    >;
+
+                    expect(headers['X-Goog-Api-Key']).toBe(apiKey);
+                    expect(headers['X-Goog-Maps-Solution-ID']).toBe(
+                        'gmp_git_agentskills_v1',
+                    );
+
+                    if (
+                        url ===
+                        'https://places.googleapis.com/v1/places:searchText'
+                    ) {
+                        expect(headers['Content-Type']).toBe(
+                            'application/json',
+                        );
+                        expect(headers['X-Goog-FieldMask']).toBe(
+                            'places.id,places.displayName,places.location,places.types,places.primaryType,places.primaryTypeDisplayName,places.businessStatus,places.regularOpeningHours,places.addressComponents,places.formattedAddress,places.shortFormattedAddress,places.rating,places.userRatingCount,places.editorialSummary,places.photos',
+                        );
+
+                        const body = parseBody(init?.body);
+                        searchBodies.push(body);
+                        const includedType =
+                            typeof body.includedType === 'string'
+                                ? body.includedType
+                                : '';
+
+                        return Promise.resolve({
+                            ok: true,
+                            status: 200,
+                            json: () =>
+                                Promise.resolve({
+                                    places: categoryPools[includedType] ?? [],
+                                }),
+                        } as Response);
+                    }
+
+                    // Photo media resolution endpoint
+                    photoCallUrls.push(url);
+                    expect(url).toContain('skipHttpRedirect=true');
+                    const match = url.match(/places\/([^/]+)\/photos\/([^/]+)/);
+                    const placeId = match?.[1] ?? 'unknown';
+                    const photoId = match?.[2] ?? 'p1';
+                    return Promise.resolve({
+                        ok: true,
+                        status: 200,
+                        json: () =>
+                            Promise.resolve({
+                                photoUri: `https://lh3.googleusercontent.com/auto/${placeId}-${photoId}.jpg`,
+                            }),
+                    } as Response);
+                });
+
+            const configService = new ConfigService({
+                googlePlaces: { apiKey },
+            });
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
+            const googleSyncService = new PlaceGoogleSyncService(
+                placeRepo as never,
+                configService,
+                enrichmentMapper,
+                candidatePolicy,
+                undefined,
+                undefined,
+                geographyService as never,
+            );
+            const service = new PlaceAutoSeedService(
+                configService,
+                enrichmentMapper,
+                candidatePolicy,
+                googleSyncService,
+            );
+
+            const result = await service.seedTopRatedPlacesForLocations({
+                cities: ['Lizbon'],
+                countryCodes: ['PT'],
+                lang: 'tr',
+            });
+
+            // 1. Tam 6 resmi Table A kategorisi sorgulanmış olmalı (natural_feature YOK!)
+            expect(searchBodies).toHaveLength(6);
+            expect(searchBodies.map((b) => b.includedType)).toEqual([
+                'tourist_attraction',
+                'historical_landmark',
+                'museum',
+                'park',
+                'restaurant',
+                'cafe',
+            ]);
+            expect(
+                searchBodies.some((b) => b.includedType === 'natural_feature'),
+            ).toBe(false);
+
+            for (const body of searchBodies) {
+                expect(body.minRating).toBe(4.0);
+                expect(body.strictTypeFiltering).toBe(true);
+                expect(body.pageSize).toBe(20);
+                expect(body.languageCode).toBe('tr');
+                expect(body.regionCode).toBe('pt');
+                expect(String(body.textQuery)).toContain('Lizbon, Portekiz');
+            }
+
+            // 2. 60 geçerli adaydan userRatingCount DESC sırayla en fazla 50 mekan kaydedilmiş olmalı
+            expect(result.skippedReason).toBeUndefined();
+            expect(result.seededCount).toBe(50);
+            expect(result.savedPlaces).toHaveLength(50);
+
+            // 3. Her mekan için YALNIZCA 1 fotoğraf çözülmüş olmalı (6 searchText + 50 photo = 56 fetch)
+            expect(photoCallUrls).toHaveLength(50);
+            expect(fetchSpy).toHaveBeenCalledTimes(56);
+            for (const saved of result.savedPlaces) {
+                expect(saved.photo_urls).toHaveLength(1);
+                expect(saved.media_gallery).toHaveLength(1);
+            }
+
+            // 4. userRatingCount azalan sıralama: ilk kaydedilen mekan 60000 oylu ChIJ_lisbon_10, sonuncu 11000 oylu ChIJ_lisbon_41
+            expect(result.savedPlaces[0].google_place_id).toBe(
+                'ChIJ_lisbon_10',
+            );
+            expect(result.savedPlaces[49].google_place_id).toBe(
+                'ChIJ_lisbon_41',
+            );
+
+            // Elenen tüm mekanlar kesinlikle dışarıda olmalı
+            const savedGoogleIds = new Set(
+                result.savedPlaces.map((p) => p.google_place_id),
+            );
+            expect(savedGoogleIds.has('ChIJ_low_rating')).toBe(false);
+            expect(savedGoogleIds.has('ChIJ_closed_perm')).toBe(false);
+            expect(savedGoogleIds.has('ChIJ_picnic')).toBe(false);
+            expect(savedGoogleIds.has('ChIJ_hotel')).toBe(false);
+            expect(savedGoogleIds.has('ChIJ_supermarket')).toBe(false);
+            expect(savedGoogleIds.has('ChIJ_wrong_country')).toBe(false);
+            expect(savedGoogleIds.has('ChIJ_no_photo')).toBe(false);
+            expect(savedGoogleIds.has('ChIJ_ordinary_park')).toBe(false);
+            expect(savedGoogleIds.has('ChIJ_near_dup_11')).toBe(false);
+            // En düşük oylu 10 kafe (51..60) 50 sınırı dışında kalmış olmalı
+            expect(savedGoogleIds.has('ChIJ_lisbon_51')).toBe(false);
+
+            // 5. Kanonik şehir eşlemesi ('Lisboa' -> 'Lizbon') + ilçe ('Santa Maria Maior') + zorunlu DB alanları
+            const firstSaved = result.savedPlaces[0];
+            expect(firstSaved.city).toBe('Lizbon');
+            expect(firstSaved.district).toBe('Santa Maria Maior');
+            expect(firstSaved.country_code).toBe('PT');
+            expect(firstSaved.ui_category).toBe('DESTINATION');
+            expect(firstSaved.estimated_duration_minutes).toBeGreaterThan(0);
+            expect(firstSaved.name_translations).toEqual({
+                tr: 'Lisbon Landmark 10',
+            });
+            expect(firstSaved.raw_google_payload).toBeTruthy();
+            expect(firstSaved.last_synced_at).toBeInstanceOf(Date);
+            expect(
+                geographyService.ensureGeographyFromPlace,
+            ).toHaveBeenCalledTimes(50);
+
+            // 6. Attempt Cooldown: aynı şehir için hemen ardından gelen 2. çağrı COOLDOWN dönmeli ve Google'a gitmemeli
+            const secondCall = await service.seedTopRatedPlacesForLocations({
+                cities: ['Lizbon'],
+                countryCodes: ['PT'],
+                lang: 'tr',
+            });
+            expect(secondCall).toEqual({
+                seededCount: 0,
+                savedPlaces: [],
+                skippedReason: 'COOLDOWN',
+            });
+            expect(fetchSpy).toHaveBeenCalledTimes(56);
+        });
+
+        it.each([429, 403, 400])(
+            'halts immediately without retry on HTTP %i, sets 10m cooldown, and returns RATE_LIMITED without throwing',
+            async (fatalStatus) => {
+                const placeRepo = createInMemoryPlaceRepo();
+                const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue({
+                    ok: false,
+                    status: fatalStatus,
+                    json: () => Promise.resolve({ error: 'blocked' }),
+                } as Response);
+
+                const configService = new ConfigService({
+                    googlePlaces: { apiKey: 'test-rate-limit-key' },
+                });
+                const enrichmentMapper = new PlaceEnrichmentMapper();
+                const candidatePolicy = new PlaceCandidatePolicy(
+                    enrichmentMapper,
+                );
+                const googleSyncService = new PlaceGoogleSyncService(
+                    placeRepo as never,
+                    configService,
+                    enrichmentMapper,
+                    candidatePolicy,
+                );
+                const service = new PlaceAutoSeedService(
+                    configService,
+                    enrichmentMapper,
+                    candidatePolicy,
+                    googleSyncService,
+                );
+
+                const firstResult =
+                    await service.seedTopRatedPlacesForLocations({
+                        cities: ['Porto'],
+                        countryCodes: ['PT'],
+                    });
+
+                // İlk kategoride hemen durmalı, ASLA retry yapmamalı ve kalan 5 kategoriyi çağırmamalı
+                expect(fetchSpy).toHaveBeenCalledTimes(1);
+                expect(firstResult).toEqual({
+                    seededCount: 0,
+                    savedPlaces: [],
+                    skippedReason: 'RATE_LIMITED',
+                });
+
+                // Cooldown aktif: 2. çağrıda Google'a tekrar gitmeden COOLDOWN dönmeli
+                const secondResult =
+                    await service.seedTopRatedPlacesForLocations({
+                        cities: ['Porto'],
+                        countryCodes: ['PT'],
+                    });
+                expect(fetchSpy).toHaveBeenCalledTimes(1);
+                expect(secondResult).toEqual({
+                    seededCount: 0,
+                    savedPlaces: [],
+                    skippedReason: 'COOLDOWN',
+                });
+            },
+        );
+
+        it('returns already-collected results without throwing when HTTP 429 occurs on a subsequent category, and stops remaining categories', async () => {
+            const placeRepo = createInMemoryPlaceRepo();
+            let searchCallCount = 0;
+
+            const fetchSpy = jest
+                .spyOn(global, 'fetch')
+                .mockImplementation((input) => {
+                    const url = toUrlString(input);
+                    if (url.includes('places:searchText')) {
+                        searchCallCount += 1;
+                        if (searchCallCount === 1) {
+                            return Promise.resolve({
+                                ok: true,
+                                status: 200,
+                                json: () =>
+                                    Promise.resolve({
+                                        places: [
+                                            buildGooglePlace(1, {
+                                                userRatingCount: 25000,
+                                            }),
+                                            buildGooglePlace(2, {
+                                                userRatingCount: 18000,
+                                            }),
+                                        ],
+                                    }),
+                            } as Response);
+                        }
+                        return Promise.resolve({
+                            ok: false,
+                            status: 429,
+                            json: () => Promise.resolve({}),
+                        } as Response);
+                    }
+                    return Promise.resolve({
+                        ok: true,
+                        status: 200,
+                        json: () =>
+                            Promise.resolve({
+                                photoUri:
+                                    'https://lh3.googleusercontent.com/partial-ok.jpg',
+                            }),
+                    } as Response);
+                });
+
+            const configService = new ConfigService({
+                googlePlaces: { apiKey: 'test-partial-429-key' },
+            });
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
+            const googleSyncService = new PlaceGoogleSyncService(
+                placeRepo as never,
+                configService,
+                enrichmentMapper,
+                candidatePolicy,
+            );
+            const service = new PlaceAutoSeedService(
+                configService,
+                enrichmentMapper,
+                candidatePolicy,
+                googleSyncService,
+            );
+
+            const result = await service.seedTopRatedPlacesForLocations({
+                cities: ['Lizbon'],
+                countryCodes: ['PT'],
+            });
+
+            // 2 searchText (1. OK, 2. 429 -> kalan 4 kategori çağrılmaz) + 2 photo = 4 fetch
+            expect(searchCallCount).toBe(2);
+            expect(fetchSpy).toHaveBeenCalledTimes(4);
+            expect(result.seededCount).toBe(2);
+            expect(result.savedPlaces).toHaveLength(2);
+            expect(result.skippedReason).toBeUndefined();
+
+            // Cooldown konulmuş olmalı
+            const nextResult = await service.seedTopRatedPlacesForLocations({
+                cities: ['Lizbon'],
+                countryCodes: ['PT'],
+            });
+            expect(nextResult.skippedReason).toBe('COOLDOWN');
+            expect(fetchSpy).toHaveBeenCalledTimes(4);
+        });
+
+        it('deduplicates concurrent requests for the same city via in-flight lock so Google API is called only once', async () => {
+            const placeRepo = createInMemoryPlaceRepo();
+            let searchCalls = 0;
+
+            const fetchSpy = jest
+                .spyOn(global, 'fetch')
+                .mockImplementation((input) => {
+                    const url = toUrlString(input);
+                    if (url.includes('places:searchText')) {
+                        searchCalls += 1;
+                        return new Promise<Response>((resolve) => {
+                            setTimeout(() => {
+                                resolve({
+                                    ok: true,
+                                    status: 200,
+                                    json: () =>
+                                        Promise.resolve({
+                                            places:
+                                                searchCalls === 1
+                                                    ? [buildGooglePlace(1)]
+                                                    : [],
+                                        }),
+                                } as Response);
+                            }, 15);
+                        });
+                    }
+                    return Promise.resolve({
+                        ok: true,
+                        status: 200,
+                        json: () =>
+                            Promise.resolve({
+                                photoUri:
+                                    'https://lh3.googleusercontent.com/lock-cover.jpg',
+                            }),
+                    } as Response);
+                });
+
+            const configService = new ConfigService({
+                googlePlaces: { apiKey: 'test-lock-key' },
+            });
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
+            const googleSyncService = new PlaceGoogleSyncService(
+                placeRepo as never,
+                configService,
+                enrichmentMapper,
+                candidatePolicy,
+            );
+            const service = new PlaceAutoSeedService(
+                configService,
+                enrichmentMapper,
+                candidatePolicy,
+                googleSyncService,
+            );
+
+            const [resA, resB, resC] = await Promise.all([
+                service.seedTopRatedPlacesForLocations({
+                    cities: ['Lizbon'],
+                    countryCodes: ['PT'],
+                }),
+                service.seedTopRatedPlacesForLocations({
+                    cities: ['lizbon'],
+                    countryCodes: ['pt'],
+                }),
+                service.seedTopRatedPlacesForLocations({
+                    cities: ['  Lizbon  '],
+                    countryCodes: ['PT'],
+                }),
+            ]);
+
+            // 3 eşzamanlı çağrı yalnızca 1 tam Google turu (6 kategori + 1 fotoğraf = 7 fetch) paylaşmalı
+            expect(searchCalls).toBe(6);
+            expect(fetchSpy).toHaveBeenCalledTimes(7);
+            expect(resA.seededCount).toBe(1);
+            expect(resB.seededCount).toBe(1);
+            expect(resC.seededCount).toBe(1);
+            expect(resA.savedPlaces[0].google_place_id).toBe('ChIJ_lisbon_1');
+            expect(resB.savedPlaces[0].google_place_id).toBe('ChIJ_lisbon_1');
+            expect(resC.savedPlaces[0].google_place_id).toBe('ChIJ_lisbon_1');
+        });
+
+        it('caps multi-target seeding to at most 2 targets and supports country-only English queries', async () => {
+            const placeRepo = createInMemoryPlaceRepo();
+            const searchBodies: Record<string, unknown>[] = [];
+
+            jest.spyOn(global, 'fetch').mockImplementation((input, init) => {
+                const url = toUrlString(input);
+                if (url.includes('places:searchText')) {
+                    searchBodies.push(parseBody(init?.body));
+                    return Promise.resolve({
+                        ok: true,
+                        status: 200,
+                        json: () => Promise.resolve({ places: [] }),
+                    } as Response);
+                }
+                return Promise.resolve({
+                    ok: true,
+                    status: 200,
+                    json: () => Promise.resolve({}),
+                } as Response);
+            });
+
+            const configService = new ConfigService({
+                googlePlaces: { apiKey: 'test-multi-target-key' },
+            });
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
+            const googleSyncService = new PlaceGoogleSyncService(
+                placeRepo as never,
+                configService,
+                enrichmentMapper,
+                candidatePolicy,
+            );
+            const service = new PlaceAutoSeedService(
+                configService,
+                enrichmentMapper,
+                candidatePolicy,
+                googleSyncService,
+            );
+
+            await service.seedTopRatedPlacesForLocations({
+                countryCodes: ['PT', 'ES', 'IT', 'GR'],
+                lang: 'en',
+            });
+
+            // 4 ülke verilmesine rağmen en fazla 2 ülke * 6 kategori = 12 sorgu atılmalı
+            expect(searchBodies).toHaveLength(12);
+            const regionCodes = Array.from(
+                new Set(searchBodies.map((b) => b.regionCode)),
+            );
+            expect(regionCodes).toEqual(['pt', 'es']);
+            expect(String(searchBodies[0].textQuery)).toBe(
+                'Portugal top tourist attractions',
+            );
+            expect(String(searchBodies[6].textQuery)).toBe(
+                'Spain top tourist attractions',
+            );
+        });
+    });
+
+    describe('getPlaceAiOverview — Gemini Interactions API (@google/genai) + DB Cache + In-Flight Lock', () => {
+        class TestablePlaceAiOverviewService extends PlaceAiOverviewService {
+            public invokeGeminiMock = jest.fn<
+                Promise<{ output_text?: string | null; steps?: unknown[] }>,
+                [{ apiKey: string; model: string; prompt: string }]
+            >();
+
+            protected override invokeGeminiAiOverview(params: {
+                apiKey: string;
+                model: string;
+                prompt: string;
+            }): Promise<{ output_text?: string | null; steps?: unknown[] }> {
+                return this.invokeGeminiMock(params);
+            }
+        }
+
+        it('throws NotFoundException when place does not exist', async () => {
+            const placeRepo = {
+                findOne: jest.fn().mockResolvedValue(null),
+                save: jest.fn(),
+            };
+            const service = new TestablePlaceAiOverviewService(
+                placeRepo as never,
+                new ConfigService({
+                    gemini: {
+                        apiKey: 'gemini-test-key',
+                        model: 'gemini-3.5-flash-lite',
+                    },
+                }),
+                new PlaceEnrichmentMapper(),
+            );
+
+            await expect(
+                service.getPlaceAiOverview('non-existent-id', 'tr'),
+            ).rejects.toThrow(NotFoundException);
+            expect(service.invokeGeminiMock).not.toHaveBeenCalled();
+        });
+
+        it('returns cached: true without calling Gemini when ai_overview_translations[lang] is already cached in DB', async () => {
+            const cachedEntry = {
+                summary:
+                    'Neue Burg, Viyana Hofburg Sarayı kompleksinin 19. yüzyıl sonunda inşa edilen anıtsal kanadıdır.',
+                section_title: "Viyana'daki Neue Burg",
+                bullets: [
+                    {
+                        title: 'Tarih ve Mimari',
+                        text: 'İmparator Franz Joseph döneminde Neo-Barok üslupla inşa edilmiştir.',
+                    },
+                    {
+                        title: 'Bugünkü Kullanımı',
+                        text: 'Dünya Müzesi, Efes Müzesi ve Avusturya Ulusal Kütüphanesi bölümlerine ev sahipliği yapar.',
+                    },
+                ],
+                sources: [
+                    {
+                        title: 'Visiting Vienna',
+                        url: 'https://www.visitingvienna.com/sights/hofburg/neue-burg/',
+                    },
+                ],
+                model: 'gemini-3.5-flash-lite',
+                generated_at: '2026-12-05T10:00:00.000Z',
+            };
+
+            const cachedPlace = makePlace({
+                id: 'place-at-neue-burg',
+                default_name: 'Neue Burg',
+                country_code: 'AT',
+                city: 'Viyana',
+                ai_overview_translations: { tr: cachedEntry },
+            });
+
+            const placeRepo = {
+                findOne: jest.fn().mockResolvedValue(cachedPlace),
+                save: jest.fn(),
+            };
+
+            const service = new TestablePlaceAiOverviewService(
+                placeRepo as never,
+                new ConfigService({}),
+                new PlaceEnrichmentMapper(),
+            );
+
+            const result = await service.getPlaceAiOverview(
+                'place-at-neue-burg',
+                'TR',
+            );
+
+            expect(result).toEqual({
+                place_id: 'place-at-neue-burg',
+                lang: 'tr',
+                available: true,
+                cached: true,
+                model: 'gemini-3.5-flash-lite',
+                summary: cachedEntry.summary,
+                section_title: "Viyana'daki Neue Burg",
+                bullets: cachedEntry.bullets,
+                sources: cachedEntry.sources,
+                generated_at: '2026-12-05T10:00:00.000Z',
+            });
+            expect(service.invokeGeminiMock).not.toHaveBeenCalled();
+            expect(placeRepo.save).not.toHaveBeenCalled();
+        });
+
+        it('returns available: false with reason NO_API_KEY without throwing 500 when GEMINI_API_KEY is missing', async () => {
+            const place = makePlace({
+                id: 'place-no-key',
+                ai_overview_translations: {},
+            });
+            const placeRepo = {
+                findOne: jest.fn().mockResolvedValue(place),
+                save: jest.fn(),
+            };
+
+            const service = new TestablePlaceAiOverviewService(
+                placeRepo as never,
+                new ConfigService({ gemini: { apiKey: '' } }),
+                new PlaceEnrichmentMapper(),
+            );
+
+            const result = await service.getPlaceAiOverview(
+                'place-no-key',
+                'tr',
+            );
+
+            expect(result).toEqual({
+                place_id: 'place-no-key',
+                lang: 'tr',
+                available: false,
+                cached: false,
+                model: null,
+                summary: null,
+                section_title: null,
+                bullets: [],
+                sources: [],
+                generated_at: null,
+                reason: 'NO_API_KEY',
+            });
+            expect(service.invokeGeminiMock).not.toHaveBeenCalled();
+            expect(placeRepo.save).not.toHaveBeenCalled();
+        });
+
+        it('parses Gemini Interactions output & grounding sources (max 4 deduplicated), saves to DB, omits raw_google_payload from prompt, and serves 2nd call from cache', async () => {
+            let storedPlace = makePlace({
+                id: 'place-at-neue-burg-live',
+                default_name: 'Neue Burg',
+                name_translations: { tr: 'Neue Burg', en: 'Neue Burg' },
+                country_code: 'AT',
+                city: 'Viyana',
+                ui_category: 'DESTINATION',
+                category_label: 'Tarihi & Müze',
+                raw_google_payload: {
+                    secretInternalField: 'DO_NOT_SEND_TO_GEMINI_12345',
+                },
+                ai_overview_translations: {},
+            });
+
+            const placeRepo = {
+                findOne: jest.fn(() => Promise.resolve(storedPlace)),
+                save: jest.fn((entity: Place) => {
+                    storedPlace = {
+                        ...entity,
+                        ai_overview_translations: {
+                            ...(entity.ai_overview_translations || {}),
+                        },
+                    };
+                    return Promise.resolve(storedPlace);
+                }),
+            };
+
+            const service = new TestablePlaceAiOverviewService(
+                placeRepo as never,
+                new ConfigService({
+                    gemini: {
+                        apiKey: 'gemini-live-key',
+                        model: 'gemini-3.5-flash-lite',
+                    },
+                }),
+                new PlaceEnrichmentMapper(),
+            );
+
+            service.invokeGeminiMock.mockResolvedValue({
+                output_text: [
+                    '```json',
+                    JSON.stringify({
+                        summary:
+                            'Neue Burg, Hofburg İmparatorluk Sarayı’nın Heldenplatz’a bakan görkemli güneydoğu kanadıdır.',
+                        section_title: "Viyana'daki Neue Burg",
+                        bullets: [
+                            {
+                                title: 'Tarih ve Mimari',
+                                text: '1881-1913 yılları arasında Gottfried Semper ve Karl von Hasenauer tasarımıyla inşa edilmiştir.',
+                            },
+                            {
+                                title: 'Bugünkü Kullanımı',
+                                text: 'Weltmuseum Wien, Efes Müzesi ve Tarihi Müzik Aletleri Koleksiyonu burada yer alır.',
+                            },
+                        ],
+                    }),
+                    '```',
+                ].join('\n'),
+                steps: [
+                    {
+                        type: 'model_output',
+                        content: [
+                            {
+                                type: 'text',
+                                text: '...',
+                                annotations: [
+                                    {
+                                        type: 'url_citation',
+                                        title: 'Visiting Vienna',
+                                        url: 'https://www.visitingvienna.com/sights/hofburg/neue-burg/',
+                                    },
+                                    {
+                                        type: 'url_citation',
+                                        title: 'Duplicate Link',
+                                        url: 'https://www.visitingvienna.com/sights/hofburg/neue-burg/',
+                                    },
+                                    {
+                                        type: 'url_citation',
+                                        title: 'Kunsthistorisches Museum',
+                                        url: 'https://www.khm.at/en/visit/collections/ephesos-museum/',
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                    {
+                        type: 'google_search_result',
+                        result: [
+                            {
+                                title: 'Weltmuseum Wien',
+                                url: 'https://www.weltmuseumwien.at/en/',
+                            },
+                            {
+                                title: '',
+                                uri: 'https://www.wien.info/en/sightseeing/sights/imperial/hofburg-vienna',
+                            },
+                            {
+                                title: 'Fifth Source Ignored',
+                                url: 'https://example.com/fifth-source',
+                            },
+                        ],
+                    },
+                ],
+            });
+
+            // 1. çağrı: Gemini'den üretir ve DB'ye kaydeder
+            const firstRes = await service.getPlaceAiOverview(
+                'place-at-neue-burg-live',
+                'tr',
+            );
+
+            expect(service.invokeGeminiMock).toHaveBeenCalledTimes(1);
+            const sentParams = service.invokeGeminiMock.mock.calls[0][0];
+            expect(sentParams.model).toBe('gemini-3.5-flash-lite');
+            expect(sentParams.apiKey).toBe('gemini-live-key');
+            expect(sentParams.prompt).toContain('Neue Burg');
+            expect(sentParams.prompt).toContain('Viyana');
+            expect(sentParams.prompt).not.toContain(
+                'DO_NOT_SEND_TO_GEMINI_12345',
+            );
+
+            expect(firstRes.available).toBe(true);
+            expect(firstRes.cached).toBe(false);
+            expect(firstRes.place_id).toBe('place-at-neue-burg-live');
+            expect(firstRes.lang).toBe('tr');
+            expect(firstRes.model).toBe('gemini-3.5-flash-lite');
+            expect(firstRes.section_title).toBe("Viyana'daki Neue Burg");
+            expect(firstRes.bullets).toHaveLength(2);
+            expect(firstRes.sources).toEqual([
+                {
+                    title: 'Visiting Vienna',
+                    url: 'https://www.visitingvienna.com/sights/hofburg/neue-burg/',
+                },
+                {
+                    title: 'Kunsthistorisches Museum',
+                    url: 'https://www.khm.at/en/visit/collections/ephesos-museum/',
+                },
+                {
+                    title: 'Weltmuseum Wien',
+                    url: 'https://www.weltmuseumwien.at/en/',
+                },
+                {
+                    title: 'wien.info',
+                    url: 'https://www.wien.info/en/sightseeing/sights/imperial/hofburg-vienna',
+                },
+            ]);
+            expect(placeRepo.save).toHaveBeenCalledTimes(1);
+            expect(storedPlace.ai_overview_translations.tr).toBeDefined();
+
+            // 2. çağrı: DB önbelleğinden cached: true dönmeli, Gemini tekrar çağrılmamalı
+            const secondRes = await service.getPlaceAiOverview(
+                'place-at-neue-burg-live',
+                'tr',
+            );
+            expect(service.invokeGeminiMock).toHaveBeenCalledTimes(1);
+            expect(secondRes.available).toBe(true);
+            expect(secondRes.cached).toBe(true);
+            expect(secondRes.summary).toBe(firstRes.summary);
+            expect(secondRes.sources).toEqual(firstRes.sources);
+        });
+
+        it('deduplicates concurrent requests for the same place and language via in-flight lock so Gemini is invoked once', async () => {
+            const place = makePlace({
+                id: 'place-concurrent-ai',
+                default_name: 'Galata Kulesi',
+                city: 'İstanbul',
+                ai_overview_translations: {},
+            });
+            const placeRepo = {
+                findOne: jest.fn().mockResolvedValue(place),
+                save: jest.fn((entity: Place) => Promise.resolve(entity)),
+            };
+
+            const service = new TestablePlaceAiOverviewService(
+                placeRepo as never,
+                new ConfigService({
+                    gemini: {
+                        apiKey: 'gemini-lock-key',
+                        model: 'gemini-3.5-flash-lite',
+                    },
+                }),
+                new PlaceEnrichmentMapper(),
+            );
+
+            service.invokeGeminiMock.mockImplementation(
+                () =>
+                    new Promise((resolve) => {
+                        setTimeout(() => {
+                            resolve({
+                                output_text: JSON.stringify({
+                                    summary:
+                                        "Galata Kulesi, İstanbul Beyoğlu'nda 14. yüzyılda Cenevizliler tarafından inşa edilen tarihi kuledir.",
+                                    section_title:
+                                        "İstanbul'daki Galata Kulesi",
+                                    bullets: [
+                                        {
+                                            title: 'Tarih ve Mimari',
+                                            text: '1348 yılında gözetleme kulesi olarak yapılmıştır.',
+                                        },
+                                        {
+                                            title: 'Öne Çıkanlar',
+                                            text: '360 derece Haliç ve Boğaz panoraması sunar.',
+                                        },
+                                    ],
+                                }),
+                                steps: [],
+                            });
+                        }, 25);
+                    }),
+            );
+
+            const [res1, res2] = await Promise.all([
+                service.getPlaceAiOverview('place-concurrent-ai', 'tr'),
+                service.getPlaceAiOverview('place-concurrent-ai', 'tr'),
+            ]);
+
+            expect(service.invokeGeminiMock).toHaveBeenCalledTimes(1);
+            expect(placeRepo.save).toHaveBeenCalledTimes(1);
+            expect(res1.available).toBe(true);
+            expect(res2.available).toBe(true);
+            expect(res1.section_title).toBe("İstanbul'daki Galata Kulesi");
+            expect(res2.section_title).toBe("İstanbul'daki Galata Kulesi");
+        });
+
+        it('returns available: false with reason GENERATION_FAILED without throwing 500 when Gemini errors or returns unparseable output', async () => {
+            const place = makePlace({
+                id: 'place-gemini-error',
+                ai_overview_translations: {},
+            });
+            const placeRepo = {
+                findOne: jest.fn().mockResolvedValue(place),
+                save: jest.fn(),
+            };
+
+            const service = new TestablePlaceAiOverviewService(
+                placeRepo as never,
+                new ConfigService({
+                    gemini: {
+                        apiKey: 'gemini-err-key',
+                        model: 'gemini-3.5-flash-lite',
+                    },
+                }),
+                new PlaceEnrichmentMapper(),
+            );
+
+            // 1. SDK error (örn. 429 rate limit)
+            service.invokeGeminiMock.mockRejectedValueOnce(
+                Object.assign(new Error('429 Too Many Requests'), {
+                    status: 429,
+                }),
+            );
+
+            const errRes = await service.getPlaceAiOverview(
+                'place-gemini-error',
+                'tr',
+            );
+            expect(errRes).toEqual({
+                place_id: 'place-gemini-error',
+                lang: 'tr',
+                available: false,
+                cached: false,
+                model: null,
+                summary: null,
+                section_title: null,
+                bullets: [],
+                sources: [],
+                generated_at: null,
+                reason: 'GENERATION_FAILED',
+            });
+            expect(placeRepo.save).not.toHaveBeenCalled();
+
+            // 2. Geçersiz / JSON olmayan çıktı
+            service.invokeGeminiMock.mockResolvedValueOnce({
+                output_text: 'Not a valid JSON overview',
+                steps: [],
+            });
+
+            const badJsonRes = await service.getPlaceAiOverview(
+                'place-gemini-error',
+                'tr',
+            );
+            expect(badJsonRes.available).toBe(false);
+            expect(badJsonRes.reason).toBe('GENERATION_FAILED');
+            expect(placeRepo.save).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('PlacesModule — NestJS DI & Acyclic Module Wiring', () => {
+        it('compiles PlacesModule with zero circular/missing dependencies and registers PlaceListsController before PlacesController', async () => {
+            const mockRepo = {
+                find: jest.fn(),
+                findOne: jest.fn(),
+                save: jest.fn(),
+                create: jest.fn(),
+                count: jest.fn(),
+                delete: jest.fn(),
+                query: jest.fn(),
+                createQueryBuilder: jest.fn(),
+            };
+            const mockDataSource = {
+                options: { type: 'postgres' },
+                entityMetadatas: [],
+                getRepository: jest.fn(() => mockRepo),
+                getTreeRepository: jest.fn(() => mockRepo),
+                getMongoRepository: jest.fn(() => mockRepo),
+                manager: { getRepository: jest.fn(() => mockRepo) },
+            };
+            const mockQueue = {
+                add: jest.fn(),
+            };
+
+            @Global()
+            @Module({
+                providers: [{ provide: DataSource, useValue: mockDataSource }],
+                exports: [DataSource],
+            })
+            class MockDataSourceModule {}
+
+            const moduleRef = await Test.createTestingModule({
+                imports: [
+                    ConfigModule.forRoot({ isGlobal: true }),
+                    MockDataSourceModule,
+                    PlacesModule,
+                ],
+            })
+                .overrideProvider(getRepositoryToken(Place))
+                .useValue(mockRepo)
+                .overrideProvider(getRepositoryToken(PlaceList))
+                .useValue(mockRepo)
+                .overrideProvider(getRepositoryToken(PlaceListItem))
+                .useValue(mockRepo)
+                .overrideProvider(getRepositoryToken(Route))
+                .useValue(mockRepo)
+                .overrideProvider(getRepositoryToken(RouteStop))
+                .useValue(mockRepo)
+                .overrideProvider(getQueueToken(PLACE_REFRESH_QUEUE))
+                .useValue(mockQueue)
+                .overrideProvider(UsersService)
+                .useValue({ isPremiumActive: jest.fn(() => false) })
+                .overrideProvider(GeographyService)
+                .useValue({ ensureGeographyFromPlace: jest.fn() })
+                .overrideProvider(ConfigService)
+                .useValue(new ConfigService())
+                .compile();
+
+            expect(moduleRef.get(PlaceListsController)).toBeInstanceOf(
+                PlaceListsController,
+            );
+            expect(moduleRef.get(PlacesController)).toBeInstanceOf(
+                PlacesController,
+            );
+            expect(moduleRef.get(PlaceRefreshProcessor)).toBeInstanceOf(
+                PlaceRefreshProcessor,
+            );
+            expect(moduleRef.get(PlacesService)).toBeInstanceOf(PlacesService);
+            expect(moduleRef.get(PlaceEnrichmentMapper)).toBeInstanceOf(
+                PlaceEnrichmentMapper,
+            );
+            expect(moduleRef.get(PlaceCandidatePolicy)).toBeInstanceOf(
+                PlaceCandidatePolicy,
+            );
+            expect(moduleRef.get(PlaceRelationsService)).toBeInstanceOf(
+                PlaceRelationsService,
+            );
+            expect(moduleRef.get(PlaceListsService)).toBeInstanceOf(
+                PlaceListsService,
+            );
+            expect(moduleRef.get(PlaceAiOverviewService)).toBeInstanceOf(
+                PlaceAiOverviewService,
+            );
+            expect(moduleRef.get(PlaceGoogleSyncService)).toBeInstanceOf(
+                PlaceGoogleSyncService,
+            );
+            expect(moduleRef.get(PlaceAutoSeedService)).toBeInstanceOf(
+                PlaceAutoSeedService,
+            );
+
+            // PlaceListsController must be registered BEFORE PlacesController so /places/lists/* beats /places/:id
+            const registeredControllers = Reflect.getMetadata(
+                'controllers',
+                PlacesModule,
+            ) as Array<unknown>;
+            expect(registeredControllers).toEqual([
+                PlaceListsController,
+                PlacesController,
+            ]);
+            expect(
+                Reflect.getMetadata(PATH_METADATA, PlaceListsController),
+            ).toBe('places/lists');
+            expect(Reflect.getMetadata(PATH_METADATA, PlacesController)).toBe(
+                'places',
+            );
+
+            await moduleRef.close();
         });
     });
 });

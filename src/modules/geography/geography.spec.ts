@@ -1,3 +1,5 @@
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import {
     BASELINE_USD_EXCHANGE_RATES,
     COUNTRIES_CATALOG,
@@ -11,12 +13,19 @@ import {
     RouteDateMode,
     RouteStatus,
 } from '../../common/enums';
+import {
+    ListCitiesQueryDto,
+    ListContinentsQueryDto,
+    ListCountriesQueryDto,
+    ListRegionsQueryDto,
+} from './dto/geography.dto';
 import { GeoCity } from './entities/geo-city.entity';
 import { GeoContinent } from './entities/geo-continent.entity';
 import { GeoCountry } from './entities/geo-country.entity';
 import { GeoDistrict } from './entities/geo-district.entity';
 import { GeoExchangeRate } from './entities/geo-exchange-rate.entity';
 import { GeoRegion } from './entities/geo-region.entity';
+import { GeographyController } from './geography.controller';
 import { GeographyService } from './geography.service';
 
 function createInMemoryRepo<T extends { id?: string }>(keyField: keyof T) {
@@ -658,7 +667,16 @@ describe('GeographyService — Catalog Seeding, Multi-Language Tree & Search', (
                 Hemisphere.NORTHERN,
             );
 
-            for (const code of ['ID', 'BR', 'AR', 'CL', 'PE', 'ZA', 'AU', 'NZ']) {
+            for (const code of [
+                'ID',
+                'BR',
+                'AR',
+                'CL',
+                'PE',
+                'ZA',
+                'AU',
+                'NZ',
+            ]) {
                 expect(resolveCountryHemisphere(code)).toBe(
                     Hemisphere.SOUTHERN,
                 );
@@ -1434,6 +1452,405 @@ describe('GeographyService — Catalog Seeding, Multi-Language Tree & Search', (
             expect(exchangeRateRepo.getStore().length).toBe(
                 Object.keys(BASELINE_USD_EXCHANGE_RATES).length,
             );
+        });
+    });
+
+    describe('Cascading multi-select geography filters & DTO validation', () => {
+        it('validates ListContinentsQueryDto, ListRegionsQueryDto, ListCountriesQueryDto, and ListCitiesQueryDto', async () => {
+            const continentsDto = plainToInstance(ListContinentsQueryDto, {
+                lang: 'en',
+            });
+            expect(await validate(continentsDto)).toHaveLength(0);
+
+            const regionsDto = plainToInstance(ListRegionsQueryDto, {
+                continents: 'EUROPE,ASIA',
+                lang: 'tr',
+                q: 'Balkanlar',
+            });
+            expect(await validate(regionsDto)).toHaveLength(0);
+
+            const countriesDto = plainToInstance(ListCountriesQueryDto, {
+                continent: 'EUROPE',
+                continents: 'EUROPE,ASIA',
+                regions: 'western_europe,east_asia',
+                include_cities: 'true',
+                lang: 'tr',
+                q: 'Roma',
+            });
+            expect(await validate(countriesDto)).toHaveLength(0);
+
+            const invalidCountriesDto = plainToInstance(ListCountriesQueryDto, {
+                include_cities: 'maybe',
+            });
+            expect(
+                (await validate(invalidCountriesDto)).length,
+            ).toBeGreaterThan(0);
+
+            const citiesDto = plainToInstance(ListCitiesQueryDto, {
+                country_code: 'TR',
+                country_codes: 'TR,ES,IT',
+                regions: 'western_europe,east_asia',
+                continents: 'EUROPE,ASIA',
+                lang: 'en',
+                q: 'Istanbul',
+            });
+            expect(await validate(citiesDto)).toHaveLength(0);
+        });
+
+        it('getContinents returns all active selectable continents localized with region & country counts', async () => {
+            const resTr = await service.getContinents({ lang: 'tr' });
+            const resEn = await service.getContinents({ lang: 'en' });
+
+            expect(resTr.lang).toBe('tr');
+            expect(resTr.total).toBe(6);
+            expect(resTr.continents).toHaveLength(6);
+            expect(resTr.continents.some((c) => c.code === 'GLOBAL')).toBe(
+                false,
+            );
+
+            const europeTr = resTr.continents.find((c) => c.code === 'EUROPE');
+            const europeEn = resEn.continents.find((c) => c.code === 'EUROPE');
+            expect(europeTr).toEqual(
+                expect.objectContaining({
+                    code: 'EUROPE',
+                    name: 'Avrupa',
+                }),
+            );
+            expect(europeTr?.id).toBeDefined();
+            expect(europeTr?.regions_count).toBeGreaterThan(0);
+            expect(europeTr?.countries_count).toBeGreaterThan(0);
+            expect(europeTr).toHaveProperty('image_url');
+            expect(europeEn?.name).toBe('Europe');
+
+            const controller = new GeographyController(service);
+            const ctrlRes = await controller.getContinents({ lang: 'en' });
+            expect(ctrlRes.total).toBe(6);
+        });
+
+        it('getRegions filters strictly by multi-continent input (EUROPE,ASIA / europe,Avrupa) and returns flat & grouped regions', async () => {
+            const res = await service.getRegions({
+                continents: 'EUROPE,ASIA',
+                lang: 'tr',
+            });
+
+            expect(res.lang).toBe('tr');
+            expect(res.continents_filter).toEqual(['EUROPE', 'ASIA']);
+            expect(res.total).toBe(res.regions.length);
+            expect(res.total).toBeGreaterThan(0);
+
+            // Strictly only EUROPE and ASIA regions — never AFRICA, NORTH_AMERICA, SOUTH_AMERICA, or OCEANIA
+            expect(
+                res.regions.every(
+                    (r) =>
+                        r.continent_code === 'EUROPE' ||
+                        r.continent_code === 'ASIA',
+                ),
+            ).toBe(true);
+            expect(
+                res.regions.some(
+                    (r) =>
+                        r.continent_code === 'AFRICA' ||
+                        r.continent_code === 'NORTH_AMERICA' ||
+                        r.continent_code === 'SOUTH_AMERICA' ||
+                        r.continent_code === 'OCEANIA',
+                ),
+            ).toBe(false);
+
+            // Each region carries parent continent_name
+            const balkans = res.regions.find((r) => r.code === 'balkans');
+            const eastAsia = res.regions.find((r) => r.code === 'east_asia');
+            expect(balkans).toEqual(
+                expect.objectContaining({
+                    code: 'balkans',
+                    name: 'Balkanlar',
+                    continent_code: 'EUROPE',
+                    continent_name: 'Avrupa',
+                }),
+            );
+            expect(eastAsia).toEqual(
+                expect.objectContaining({
+                    code: 'east_asia',
+                    name: 'Doğu Asya',
+                    continent_code: 'ASIA',
+                    continent_name: 'Asya',
+                }),
+            );
+
+            // Grouped strictly by selected continents
+            expect(res.grouped.map((g) => g.continent_code)).toEqual([
+                'EUROPE',
+                'ASIA',
+            ]);
+            expect(res.grouped[0]).toEqual(
+                expect.objectContaining({
+                    continent_code: 'EUROPE',
+                    continent_name: 'Avrupa',
+                }),
+            );
+            expect(res.grouped[1]).toEqual(
+                expect.objectContaining({
+                    continent_code: 'ASIA',
+                    continent_name: 'Asya',
+                }),
+            );
+
+            // Supports lowercase & Turkish continent names (europe, Avrupa)
+            const turkishAliasRes = await service.getRegions({
+                continents: 'Avrupa',
+                lang: 'en',
+            });
+            expect(turkishAliasRes.continents_filter).toEqual(['EUROPE']);
+            expect(
+                turkishAliasRes.regions.every(
+                    (r) => r.continent_code === 'EUROPE',
+                ),
+            ).toBe(true);
+            expect(turkishAliasRes.grouped).toHaveLength(1);
+            expect(turkishAliasRes.grouped[0].continent_name).toBe('Europe');
+
+            // Supports q search filter and returns empty on unknown continent
+            const qRes = await service.getRegions({
+                continents: 'EUROPE,ASIA',
+                q: 'Balkans',
+                lang: 'tr',
+            });
+            expect(qRes.regions.map((r) => r.code)).toEqual(['balkans']);
+            expect(qRes.grouped).toHaveLength(1);
+            expect(qRes.grouped[0].continent_code).toBe('EUROPE');
+
+            const unknownRes = await service.getRegions({
+                continents: 'ATLANTIS',
+                lang: 'tr',
+            });
+            expect(unknownRes.regions).toEqual([]);
+            expect(unknownRes.grouped).toEqual([]);
+            expect(unknownRes.total).toBe(0);
+
+            const controller = new GeographyController(service);
+            const ctrlRes = await controller.getRegions({
+                continents: 'europe,ASIA',
+                lang: 'tr',
+            });
+            expect(ctrlRes.total).toBe(res.total);
+        });
+
+        it('getCountries supports multi-regions, continent intersection, include_cities, region grouping, and city-name search', async () => {
+            const res = await service.getCountries({
+                regions: 'western_europe,east_asia',
+                include_cities: 'true',
+                lang: 'tr',
+            });
+
+            expect(res.lang).toBe('tr');
+            expect(res.total).toBe(res.countries.length);
+
+            const expectedCodes = new Set([
+                'DE',
+                'FR',
+                'BE',
+                'NL',
+                'ES',
+                'GB',
+                'IT',
+                'TR',
+                'JP',
+                'RU',
+            ]);
+            expect(new Set(res.countries.map((c) => c.code))).toEqual(
+                expectedCodes,
+            );
+
+            // Every country includes region_ids, region_names, and localized cities
+            const italy = res.countries.find((c) => c.code === 'IT');
+            expect(italy?.region_ids).toEqual(
+                expect.arrayContaining(['western_europe']),
+            );
+            expect(italy?.region_names).toEqual(
+                expect.arrayContaining(['Batı Avrupa']),
+            );
+            expect(italy?.cities).toEqual(
+                expect.arrayContaining([
+                    expect.objectContaining({
+                        slug: 'it:roma',
+                        name: 'Roma',
+                        localized_name: 'Roma',
+                        country_code: 'IT',
+                        places_count: 1,
+                    }),
+                ]),
+            );
+            expect(italy?.cities?.[0]).toHaveProperty('image_url');
+
+            // Grouped strictly by selected regions
+            expect(res.grouped.map((g) => g.region_code)).toEqual([
+                'western_europe',
+                'east_asia',
+            ]);
+            expect(res.grouped[0]).toEqual(
+                expect.objectContaining({
+                    region_id: 'western_europe',
+                    region_code: 'western_europe',
+                    region_name: 'Batı Avrupa',
+                    continent_code: 'EUROPE',
+                    continent_name: 'Avrupa',
+                }),
+            );
+            expect(res.grouped[1]).toEqual(
+                expect.objectContaining({
+                    region_id: 'east_asia',
+                    region_code: 'east_asia',
+                    region_name: 'Doğu Asya',
+                    continent_code: 'ASIA',
+                    continent_name: 'Asya',
+                }),
+            );
+            expect(res.grouped[1].countries.map((c) => c.code)).toEqual(
+                expect.arrayContaining(['JP', 'RU']),
+            );
+
+            // City-name search with include_cities='true' returns matched country + only matched city
+            const citySearchRes = await service.getCountries({
+                regions: 'western_europe,east_asia',
+                include_cities: 'true',
+                q: 'Rome',
+                lang: 'tr',
+            });
+            expect(citySearchRes.countries.map((c) => c.code)).toEqual(['IT']);
+            expect(
+                citySearchRes.countries[0].cities?.map((c) => c.slug),
+            ).toEqual(['it:roma']);
+            expect(citySearchRes.grouped.map((g) => g.region_code)).toEqual([
+                'western_europe',
+            ]);
+
+            // Country-name search with include_cities='true' returns all cities of that country
+            const countrySearchRes = await service.getCountries({
+                regions: 'western_europe,east_asia',
+                include_cities: 'true',
+                q: 'İtalya',
+                lang: 'tr',
+            });
+            expect(countrySearchRes.countries.map((c) => c.code)).toEqual([
+                'IT',
+            ]);
+            expect(
+                (countrySearchRes.countries[0].cities ?? []).length,
+            ).toBeGreaterThan(1);
+
+            // Without include_cities='true', cities array is omitted and city-only search does not match country
+            const withoutCitiesRes = await service.getCountries({
+                regions: 'western_europe',
+                q: 'Rome',
+                lang: 'tr',
+            });
+            expect(withoutCitiesRes.countries).toEqual([]);
+            expect(withoutCitiesRes.total).toBe(0);
+
+            const plainCountriesRes = await service.getCountries({
+                regions: 'east_asia',
+                include_cities: 'false',
+                lang: 'en',
+            });
+            expect(plainCountriesRes.countries.every((c) => !c.cities)).toBe(
+                true,
+            );
+
+            // Intersection of regions + continents excludes incompatible regions/countries
+            const intersectionRes = await service.getCountries({
+                regions: 'western_europe,east_asia',
+                continents: 'EUROPE',
+                lang: 'en',
+            });
+            expect(
+                intersectionRes.countries.every(
+                    (c) => c.continent_code === 'EUROPE',
+                ),
+            ).toBe(true);
+            expect(
+                intersectionRes.countries.some(
+                    (c) => c.code === 'JP' || c.code === 'RU',
+                ),
+            ).toBe(false);
+            expect(intersectionRes.grouped.map((g) => g.region_code)).toEqual([
+                'western_europe',
+            ]);
+        });
+
+        it('getCities supports multi country_codes, multi regions, multi continents, and exposes localized_name & country metadata', async () => {
+            const byCountryCodes = await service.getCities({
+                country_codes: 'TR,ES',
+                lang: 'en',
+            });
+
+            expect(byCountryCodes.total).toBe(byCountryCodes.cities.length);
+            expect(byCountryCodes.total).toBeGreaterThan(0);
+            expect(
+                byCountryCodes.cities.every(
+                    (c) => c.country_code === 'TR' || c.country_code === 'ES',
+                ),
+            ).toBe(true);
+
+            const istanbul = byCountryCodes.cities.find(
+                (c) => c.slug === 'tr:istanbul',
+            );
+            expect(istanbul).toEqual(
+                expect.objectContaining({
+                    slug: 'tr:istanbul',
+                    name: 'Istanbul',
+                    localized_name: 'Istanbul',
+                    country_code: 'TR',
+                    country_name: 'Turkey',
+                    flag_emoji: '🇹🇷',
+                }),
+            );
+            expect(istanbul).toHaveProperty('image_url');
+
+            const madrid = byCountryCodes.cities.find(
+                (c) => c.slug === 'es:madrid',
+            );
+            expect(madrid).toEqual(
+                expect.objectContaining({
+                    slug: 'es:madrid',
+                    country_code: 'ES',
+                    country_name: 'Spain',
+                    flag_emoji: '🇪🇸',
+                }),
+            );
+
+            // Multi-regions filter
+            const byRegions = await service.getCities({
+                regions: 'scandinavia,east_asia',
+                lang: 'tr',
+            });
+            const allowedRegionCountries = new Set([
+                'NO',
+                'SE',
+                'DK',
+                'JP',
+                'RU',
+            ]);
+            expect(byRegions.total).toBeGreaterThan(0);
+            expect(
+                byRegions.cities.every((c) =>
+                    allowedRegionCountries.has(c.country_code),
+                ),
+            ).toBe(true);
+            expect(byRegions.cities.some((c) => c.country_code === 'JP')).toBe(
+                true,
+            );
+            expect(byRegions.cities.some((c) => c.country_code === 'TR')).toBe(
+                false,
+            );
+
+            // Continents + regions + q intersection
+            const intersected = await service.getCities({
+                continents: 'ASIA',
+                regions: 'scandinavia,east_asia',
+                q: 'Tokyo',
+                lang: 'tr',
+            });
+            expect(intersected.cities.map((c) => c.slug)).toEqual(['jp:tokyo']);
+            expect(intersected.total).toBe(1);
         });
     });
 });
