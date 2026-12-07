@@ -58,6 +58,7 @@ import { PlaceRelationsService } from './services/place-relations.service';
         PlacesService,
         PlaceEnrichmentMapper,
         PlaceAutoSeedService,
+        PlaceGoogleSyncService,
         TypeOrmModule,
     ],
 })

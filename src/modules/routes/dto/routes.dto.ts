@@ -13,6 +13,7 @@ import {
     IsOptional,
     IsString,
     IsUUID,
+    Matches,
     Max,
     MaxLength,
     Min,
@@ -752,6 +753,36 @@ export class DiscoveryDeckQueryDto {
     @IsOptional()
     @IsIn(['RANDOM', 'HYPE'])
     sort?: 'RANDOM' | 'HYPE';
+}
+
+/**
+ * `POST /routes/discovery-deck/google-search`
+ * DB'de bulunamayan mekanı, kullanıcının onayıyla destede seçili ülkelerde Google Places'ta arar.
+ */
+export class DiscoveryDeckGoogleSearchDto {
+    @IsString()
+    @MinLength(3, {
+        message:
+            'Google Haritalar araması için lütfen en az 3 karakterli bir mekan adı girin.',
+    })
+    @MaxLength(120)
+    q!: string;
+
+    /** Destede seçili ülkelerin ISO kodları (ör. ["DE", "FR"]). */
+    @IsArray()
+    @ArrayMinSize(1, {
+        message: 'Arama için en az bir ülke seçilmelidir.',
+    })
+    @ArrayMaxSize(250)
+    @Matches(/^[A-Za-z]{2}$/, {
+        each: true,
+        message: 'country_codes 2 harfli ISO ülke kodları olmalıdır.',
+    })
+    country_codes!: string[];
+
+    @IsOptional()
+    @IsString()
+    lang?: string = 'tr';
 }
 
 export class DeckTravelersQueryDto {

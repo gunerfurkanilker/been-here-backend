@@ -3,6 +3,7 @@ import {
     Logger,
     NotFoundException,
     Optional,
+    ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -33,9 +34,11 @@ import {
 import { GamificationService } from '../../gamification/gamification.service';
 import { Place } from '../../places/entities/place.entity';
 import { PlaceAutoSeedService } from '../../places/services/place-auto-seed.service';
+import { PlaceGoogleSyncService } from '../../places/services/place-google-sync.service';
 import { User } from '../../users/entities/user.entity';
 import {
     DeckTravelersQueryDto,
+    DiscoveryDeckGoogleSearchDto,
     DiscoveryDeckQueryDto,
     SwipeRouteDto,
 } from '../dto/routes.dto';
@@ -88,6 +91,8 @@ export class RouteDiscoveryDeckService {
         @Optional()
         @InjectRepository(RouteStats)
         private readonly routeStatsRepo?: Repository<RouteStats>,
+        @Optional()
+        private readonly placeGoogleSyncService?: PlaceGoogleSyncService,
     ) {}
 
     /**
@@ -523,31 +528,7 @@ export class RouteDiscoveryDeckService {
                       : undefined) ?? candidates[0])
                 : null;
 
-            const localizedName =
-                place.name_translations?.[lang]?.trim() || place.default_name;
-            const countryName =
-                resolveCountryMetadata(place.country_code)?.name_tr ??
-                place.country_code ??
-                '';
-
-            return {
-                ...place,
-                name: localizedName,
-                country_name: countryName,
-                estimated_duration_minutes:
-                    place.estimated_duration_minutes ?? 90,
-                supported_modes: [
-                    'ORIGINAL_ROUTE',
-                    ...(hasPublishedRoute ? ['TRAVELER_ROUTES'] : []),
-                ],
-                traveler_author: selectedAuthor
-                    ? selectedAuthor.author_display_name?.trim() ||
-                      selectedAuthor.author_username
-                    : null,
-                traveler_author_id: selectedAuthor?.author_id ?? null,
-                traveler_author_username:
-                    selectedAuthor?.author_username ?? null,
-            };
+            return this.toDeckPlaceItem(place, lang, selectedAuthor);
         });
 
         return {
@@ -557,6 +538,141 @@ export class RouteDiscoveryDeckService {
             excluded_evaluated_places_count: evaluatedPlaceIds.size,
             can_fetch_from_google: enrichedPlaces.length < 5,
             seeded_from_google_count: seededFromGoogleCount,
+        };
+    }
+
+    /**
+     * Mekanı Keşif Destesi kart formatına (`SwipeDeckPlaceItem`) dönüştürür.
+     */
+    private toDeckPlaceItem(
+        place: Place,
+        lang: string,
+        author: {
+            author_id: string;
+            author_username: string;
+            author_display_name: string | null;
+        } | null,
+    ) {
+        const localizedName =
+            place.name_translations?.[lang]?.trim() || place.default_name;
+        const countryName =
+            resolveCountryMetadata(place.country_code)?.name_tr ??
+            place.country_code ??
+            '';
+
+        return {
+            ...place,
+            name: localizedName,
+            country_name: countryName,
+            estimated_duration_minutes: place.estimated_duration_minutes ?? 90,
+            supported_modes: [
+                'ORIGINAL_ROUTE',
+                ...(author ? ['TRAVELER_ROUTES'] : []),
+            ],
+            traveler_author: author
+                ? author.author_display_name?.trim() || author.author_username
+                : null,
+            traveler_author_id: author?.author_id ?? null,
+            traveler_author_username: author?.author_username ?? null,
+        };
+    }
+
+    /**
+     * Keşif Destesi "Elle Mekan Arama": DB'de bulunamayan mekanı, kullanıcı "Ara" butonuna
+     * bastığında destede seçili ülkelerde Google Places Text Search ile arar.
+     * Her ülke için ayrı bir Google çağrısı yapılır; o ülke dışındaki sonuçlar elenir,
+     * bulunan mekanlar DB'ye upsert edilip deste kart formatında döner.
+     */
+    async searchGooglePlacesForDeck(dto: DiscoveryDeckGoogleSearchDto) {
+        if (!this.placeGoogleSyncService) {
+            throw new ServiceUnavailableException(
+                'Google Haritalar araması şu anda kullanılamıyor.',
+            );
+        }
+
+        const keyword = dto.q.trim();
+        const lang = (dto.lang ?? 'tr').trim().toLowerCase() || 'tr';
+        const isEnglish = lang.startsWith('en');
+
+        const countryCodes = Array.from(
+            new Set(dto.country_codes.map((c) => c.trim().toUpperCase())),
+        );
+        const searchedTargets = countryCodes.map((countryCode) => {
+            const meta = resolveCountryMetadata(countryCode);
+            const countryName =
+                (isEnglish ? meta?.name_en : meta?.name_tr) ??
+                meta?.name_tr ??
+                countryCode;
+            return {
+                countryCode,
+                label: countryName,
+                textQuery: `${keyword} ${countryName}`,
+            };
+        });
+
+        const placesById = new Map<string, Place>();
+        let lastError: unknown = null;
+        let succeededTargetCount = 0;
+
+        for (const target of searchedTargets) {
+            try {
+                const found =
+                    await this.placeGoogleSyncService.fetchAndUpsertFromGoogle(
+                        {
+                            query: target.textQuery,
+                            lang,
+                            search_mode: 'GLOBAL',
+                        },
+                        {
+                            regionCode: target.countryCode,
+                            allowedCountryCodes: [target.countryCode],
+                            aliasQuery: keyword,
+                        },
+                    );
+                succeededTargetCount += 1;
+                for (const place of found) {
+                    if (!placesById.has(place.id)) {
+                        placesById.set(place.id, place);
+                    }
+                }
+            } catch (error) {
+                lastError = error;
+                this.logger.warn(
+                    `Discovery deck Google search failed for "${target.textQuery}": ${
+                        error instanceof Error ? error.message : String(error)
+                    }`,
+                );
+            }
+        }
+
+        if (succeededTargetCount === 0 && lastError) {
+            throw lastError instanceof Error
+                ? lastError
+                : new ServiceUnavailableException(
+                      'Google Haritalar servisinden veri alınamadı. Lütfen daha sonra tekrar deneyin.',
+                  );
+        }
+
+        // Deste kuralı: konaklama mekanları hiçbir koşulda desteye girmez.
+        const items = Array.from(placesById.values())
+            .filter((place) => {
+                const category = (place.ui_category ?? '').toUpperCase();
+                return (
+                    category !== String(UiCategory.ACCOMMODATION) &&
+                    category !== 'STAY' &&
+                    place.status === PlaceStatus.ACTIVE
+                );
+            })
+            .map((place) => this.toDeckPlaceItem(place, lang, null));
+
+        return {
+            mode: 'PLACES',
+            items,
+            count: items.length,
+            searched_countries: searchedTargets.map((t) => ({
+                country_code: t.countryCode,
+                label: t.label,
+            })),
         };
     }
 
