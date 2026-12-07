@@ -19,7 +19,7 @@ export type TranslateResult =
 
 /**
  * Kendi sunucumuzda çalışan LibreTranslate ile metin çevirisi (ücretsiz, kota yok).
- * Adres LIBRETRANSLATE_URL ile verilir (docker-compose'daki servis: http://localhost:5000).
+ * Adres LIBRETRANSLATE_URL ile verilir (docker-compose'daki servis: http://localhost:5001).
  * Sunucu API key ile korunuyorsa LIBRETRANSLATE_API_KEY gönderilir. Hata fırlatmaz; sonuç nesnesi döner.
  */
 @Injectable()

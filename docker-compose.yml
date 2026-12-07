@@ -59,7 +59,7 @@ services:
       LT_LOAD_ONLY: ${LIBRETRANSLATE_LANGUAGES:-en,tr}
       LT_UPDATE_MODELS: 'true'
     ports:
-      - '${LIBRETRANSLATE_PORT:-5000}:5000'
+      - '${LIBRETRANSLATE_PORT:-5001}:5000'
     volumes:
       - been_here_libretranslate_models:/home/libretranslate/.local
     healthcheck:
