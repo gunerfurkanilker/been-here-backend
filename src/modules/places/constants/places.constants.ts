@@ -9,6 +9,10 @@ export const AI_OVERVIEW_MAX_SOURCES = 4;
 /** Wikipedia kaynaklı özetlerde ai_overview_translations[lang].model alanına yazılan değer. */
 export const WIKIPEDIA_OVERVIEW_MODEL = 'wikipedia';
 /** Wikipedia'da karşılığı bulunamayan mekan+dil için tekrar denemeden önce beklenecek süre. */
+/** en.wikipedia özeti LibreTranslate ile istek diline çevrildiğinde model alanına yazılan değer. */
+export const WIKIPEDIA_TRANSLATED_OVERVIEW_MODEL = 'wikipedia+libretranslate';
+/** Çevrilemeyen yedek dil özetinin bellekte tutulma süresi (DB'ye yazılmaz). */
+export const UNTRANSLATED_SUMMARY_TTL_MS = 60 * 60 * 1000;
 export const WIKIPEDIA_MISS_TTL_MS = 6 * 60 * 60 * 1000;
 
 export const AI_OVERVIEW_JSON_SCHEMA: Record<string, unknown> = {

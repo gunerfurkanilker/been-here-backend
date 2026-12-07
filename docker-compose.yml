@@ -49,7 +49,28 @@ services:
       - been_here_pgadmindata:/var/lib/pgadmin
       - ./docker/pgadmin/servers.json:/pgadmin4/servers.json:ro
 
+  # Ücretsiz, kendi sunucumuzda çeviri (en.wikipedia yedek özetlerini istek diline çevirmek için).
+  # İlk açılışta dil modellerini indirir (birkaç dakika sürebilir); modeller volume'da saklanır.
+  libretranslate:
+    image: libretranslate/libretranslate:latest
+    container_name: been_here_libretranslate
+    restart: unless-stopped
+    environment:
+      LT_LOAD_ONLY: ${LIBRETRANSLATE_LANGUAGES:-en,tr}
+      LT_UPDATE_MODELS: 'true'
+    ports:
+      - '${LIBRETRANSLATE_PORT:-5000}:5000'
+    volumes:
+      - been_here_libretranslate_models:/home/libretranslate/.local
+    healthcheck:
+      test: ['CMD-SHELL', './venv/bin/python scripts/healthcheck.py']
+      interval: 10s
+      timeout: 4s
+      retries: 4
+      start_period: 300s
+
 volumes:
   been_here_pgdata:
   been_here_redisdata:
   been_here_pgadmindata:
+  been_here_libretranslate_models:

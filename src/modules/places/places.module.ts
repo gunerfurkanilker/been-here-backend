@@ -19,6 +19,7 @@ import { PlaceCandidatePolicy } from './policies/place-candidate.policy';
 import { PlaceAiOverviewService } from './services/place-ai-overview.service';
 import { PlaceAutoSeedService } from './services/place-auto-seed.service';
 import { PlaceGoogleSyncService } from './services/place-google-sync.service';
+import { LibreTranslateTranslationService } from './services/libretranslate-translation.service';
 import { PlaceListsService } from './services/place-lists.service';
 import { PlaceWikipediaSummaryService } from './services/place-wikipedia-summary.service';
 import { PlaceRelationsService } from './services/place-relations.service';
@@ -46,6 +47,7 @@ import { PlaceRelationsService } from './services/place-relations.service';
         PlaceRelationsService,
         PlaceListsService,
         PlaceWikipediaSummaryService,
+        LibreTranslateTranslationService,
         PlaceAiOverviewService,
         PlaceGoogleSyncService,
         PlaceAutoSeedService,

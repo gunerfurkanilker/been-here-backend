@@ -108,7 +108,7 @@ export interface SeedTopRatedPlacesResult {
 }
 
 export type PlaceAiOverviewUnavailableReason =
-    'NO_API_KEY' | 'GENERATION_FAILED' | 'NOT_FOUND';
+    'NO_API_KEY' | 'GENERATION_FAILED' | 'NOT_FOUND' | 'RATE_LIMITED';
 
 export interface PlaceAiOverviewResponse {
     place_id: string;
@@ -122,6 +122,10 @@ export interface PlaceAiOverviewResponse {
     sources: PlaceAiOverviewSource[];
     generated_at: string | null;
     reason?: PlaceAiOverviewUnavailableReason;
+    /** Metnin dili istenen dilden farklıysa (çeviri yapılamadı) metnin gerçek dili, örn. "en". */
+    content_lang?: string;
+    /** Metin başka dilden çevrildiyse kaynak dil, örn. "en". */
+    translated_from?: string;
 }
 
 export type AutoSeedLocationTarget = {
