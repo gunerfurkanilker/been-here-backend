@@ -48,8 +48,8 @@ export class FirebaseAuthGuard implements CanActivate {
             this.firebaseInitialized = true;
             this.logger.log('Firebase Admin SDK initialized.');
         } else {
-            this.logger.log(
-                'Firebase credentials not configured; running with DEV_MOCK_EXTERNAL_SERVICES fallback.',
+            this.logger.warn(
+                'Firebase credentials not configured; only DEV_MOCK_EXTERNAL_SERVICES tokens (if enabled) will be accepted.',
             );
         }
     }
@@ -76,10 +76,14 @@ export class FirebaseAuthGuard implements CanActivate {
         }
 
         const token = authHeader.slice(7).trim();
-        const devMock = this.configService.get<boolean>(
-            'app.devMockExternalServices',
-            true,
-        );
+        // Mock modu varsayılan olarak kapalıdır ve production'da asla devreye girmez
+        // (config katmanı zaten açılışı engeller; bu kontrol ikinci savunma hattıdır).
+        const devMock =
+            this.configService.get<boolean>(
+                'app.devMockExternalServices',
+                false,
+            ) === true &&
+            this.configService.get<string>('app.nodeEnv') !== 'production';
 
         try {
             if (
