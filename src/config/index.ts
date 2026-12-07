@@ -1,10 +1,26 @@
 import { registerAs } from '@nestjs/config';
 
+/**
+ * DEV_MOCK_EXTERNAL_SERVICES yalnızca açıkça "true" verildiğinde açılır (varsayılan: kapalı).
+ * Production ortamında mock modu (ör. `dev:premium:<uid>` token'ları) kesinlikle reddedilir:
+ * uygulama açılışta hata fırlatır, böylece yanlış yapılandırılmış bir sunucu hiç ayağa kalkmaz.
+ */
+export function resolveDevMockExternalServices(
+    env: NodeJS.ProcessEnv = process.env,
+): boolean {
+    const enabled = env.DEV_MOCK_EXTERNAL_SERVICES === 'true';
+    if (enabled && (env.NODE_ENV ?? 'development') === 'production') {
+        throw new Error(
+            'DEV_MOCK_EXTERNAL_SERVICES=true production ortamında kullanılamaz (NODE_ENV=production). Mock kimlik doğrulama kapatılmalıdır.',
+        );
+    }
+    return enabled;
+}
+
 export const appConfig = registerAs('app', () => ({
     nodeEnv: process.env.NODE_ENV ?? 'development',
     port: parseInt(process.env.PORT ?? '3000', 10),
-    devMockExternalServices:
-        (process.env.DEV_MOCK_EXTERNAL_SERVICES ?? 'true') === 'true',
+    devMockExternalServices: resolveDevMockExternalServices(),
 }));
 
 export const databaseConfig = registerAs('database', () => ({
@@ -13,7 +29,10 @@ export const databaseConfig = registerAs('database', () => ({
     username: process.env.DB_USERNAME ?? 'beenhere',
     password: process.env.DB_PASSWORD ?? 'beenhere_secret',
     database: process.env.DB_NAME ?? 'been_here_db',
-    synchronize: (process.env.DB_SYNCHRONIZE ?? 'true') === 'true',
+    // Şema artık TypeORM migration'ları ile yönetilir (src/database/migrations).
+    synchronize: (process.env.DB_SYNCHRONIZE ?? 'false') === 'true',
+    // Uygulama açılışında bekleyen migration'ları otomatik çalıştırır.
+    migrationsRun: (process.env.DB_MIGRATIONS_RUN ?? 'true') === 'true',
     logging: (process.env.DB_LOGGING ?? 'false') === 'true',
 }));
 

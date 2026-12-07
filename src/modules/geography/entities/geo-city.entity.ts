@@ -33,6 +33,8 @@ export class GeoCity {
     @Column({ type: 'varchar', length: 160 })
     default_name!: string;
 
+    // GIN indeksi migration ile yönetilir; synchronize:false TypeORM'un onu silmesini engeller
+    @Index('IDX_GEO_CITIES_NAME_TRANSLATIONS', { synchronize: false })
     @Column({ type: 'jsonb', default: {} })
     name_translations!: Record<string, string>;
 
