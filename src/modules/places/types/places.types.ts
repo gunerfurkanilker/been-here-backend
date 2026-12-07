@@ -147,3 +147,15 @@ export type CollectedAutoSeedCandidate = {
     city: string | null;
     district: string | null;
 };
+
+/**
+ * Google Places Text Search çağrısı için ek konum kısıtları.
+ * `regionCode` sonuçları ilgili ülkeye yönlendirir; `allowedCountryCodes` verildiğinde
+ * bu ülkeler dışındaki adaylar foto çözümleme ve upsert öncesinde elenir.
+ */
+export interface GoogleTextSearchOptions {
+    regionCode?: string;
+    allowedCountryCodes?: string[];
+    /** Upsert sırasında mekan takma adı (alias) olarak saklanacak sorgu; verilmezse arama metni kullanılır. */
+    aliasQuery?: string;
+}

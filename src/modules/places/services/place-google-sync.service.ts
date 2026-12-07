@@ -23,6 +23,7 @@ import { PlaceCandidatePolicy } from '../policies/place-candidate.policy';
 import {
     GooglePlaceApiPayload,
     GooglePlaceCandidate,
+    GoogleTextSearchOptions,
     GooglePlacePhoto,
     PlaceDiscoveryEnrichedFields,
     PlaceWarningsInfo,
@@ -97,6 +98,7 @@ export class PlaceGoogleSyncService {
      */
     public async fetchAndUpsertFromGoogle(
         dto: FetchGooglePlacesDto,
+        options: GoogleTextSearchOptions = {},
     ): Promise<
         Array<Place & PlaceWarningsInfo & PlaceDiscoveryEnrichedFields>
     > {
@@ -114,6 +116,7 @@ export class PlaceGoogleSyncService {
                 query: trimmedQuery,
             },
             lang,
+            options,
         );
         const results: Place[] = [];
 
@@ -129,7 +132,7 @@ export class PlaceGoogleSyncService {
             const upserted = await this.upsertSingleGoogleCandidate(
                 candidate,
                 lang,
-                trimmedQuery,
+                options.aliasQuery?.trim() || trimmedQuery,
             );
             if (this.enrichmentMapper.hasPlacePhoto(upserted)) {
                 results.push(upserted);
@@ -623,7 +626,14 @@ export class PlaceGoogleSyncService {
     private async callGooglePlacesApi(
         dto: FetchGooglePlacesDto,
         lang: string,
+        options: GoogleTextSearchOptions = {},
     ): Promise<GooglePlaceCandidate[]> {
+        const regionCode = options.regionCode?.trim().toLowerCase() || null;
+        const allowedCountryCodes = new Set(
+            (options.allowedCountryCodes ?? [])
+                .map((code) => code.trim().toUpperCase())
+                .filter(Boolean),
+        );
         const apiKey = this.configService
             .get<string>('googlePlaces.apiKey')
             ?.trim();
@@ -639,6 +649,9 @@ export class PlaceGoogleSyncService {
 
             if (dto.query) {
                 body.textQuery = dto.query;
+                if (regionCode) {
+                    body.regionCode = regionCode;
+                }
                 if (dto.lat !== undefined && dto.lng !== undefined) {
                     body.locationBias = {
                         circle: {
@@ -772,6 +785,7 @@ export class PlaceGoogleSyncService {
                         languageCode: lang,
                         textQuery: dto.query.trim(),
                         includedType: dto.google_type || 'tourist_attraction',
+                        ...(regionCode ? { regionCode } : {}),
                     });
                     venuePlaces = landmarkRetryPlaces.filter((p) =>
                         this.candidatePolicy.isVenuePlaceCandidate(p),
@@ -827,6 +841,16 @@ export class PlaceGoogleSyncService {
                     this.enrichmentMapper.extractAddressMetadata(
                         p.addressComponents,
                     );
+                // Konum kısıtlı aramalarda (ör. Keşif Destesi'nde seçili ülkeler) ülke dışı
+                // sonuçlar foto çözümlemeye (ek maliyet) girmeden elenir.
+                if (
+                    allowedCountryCodes.size > 0 &&
+                    !allowedCountryCodes.has(
+                        (addressMeta.country_code ?? '').toUpperCase(),
+                    )
+                ) {
+                    continue;
+                }
                 const name = p.displayName?.text?.trim() || 'Unknown Place';
                 const lat = p.location?.latitude ?? dto.lat ?? 38.4189;
                 const lng = p.location?.longitude ?? dto.lng ?? 27.1287;

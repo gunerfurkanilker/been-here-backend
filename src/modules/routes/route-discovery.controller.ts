@@ -1,9 +1,18 @@
-import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
+import {
+    Body,
+    Controller,
+    Get,
+    HttpCode,
+    Param,
+    Post,
+    Query,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { CurrentUser, Public } from '../../common/decorators';
 import { User } from '../users/entities/user.entity';
 import {
     DeckTravelersQueryDto,
+    DiscoveryDeckGoogleSearchDto,
     DiscoveryDeckQueryDto,
     SwipeRouteDto,
 } from './dto/routes.dto';
@@ -28,6 +37,19 @@ export class RouteDiscoveryController {
         @CurrentUser() user?: User | null,
     ) {
         return this.discoveryDeckService.getDiscoveryDeck(query, user);
+    }
+
+    @ApiBearerAuth('bearer')
+    @Post('discovery-deck/google-search')
+    @HttpCode(200)
+    @ApiOperation({
+        summary:
+            'Keşif Destesi Elle Mekan Arama: seçili konumlarda Google Places araması',
+        description:
+            'DB aramasında bulunamayan mekan için, kullanıcı "Ara" butonuna bastığında çalışır. Gönderilen her konumda (ülke veya şehir, en fazla 5) Google Places Text Search yapar, seçili ülkeler dışındaki sonuçları eler, bulunanları DB\'ye kaydeder ve deste kart formatında döner.',
+    })
+    searchGooglePlacesForDeck(@Body() dto: DiscoveryDeckGoogleSearchDto) {
+        return this.discoveryDeckService.searchGooglePlacesForDeck(dto);
     }
 
     @Public()
