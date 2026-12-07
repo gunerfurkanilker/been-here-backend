@@ -3525,6 +3525,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             const service = new TestablePlaceAiOverviewService(
                 placeRepo as never,
                 new ConfigService({
+                    placeOverview: { provider: 'gemini' },
                     gemini: {
                         apiKey: 'gemini-test-key',
                         model: 'gemini-3.5-flash-lite',
@@ -3579,7 +3580,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
 
             const service = new TestablePlaceAiOverviewService(
                 placeRepo as never,
-                new ConfigService({}),
+                new ConfigService({ placeOverview: { provider: 'gemini' } }),
                 new PlaceEnrichmentMapper(),
             );
 
@@ -3616,7 +3617,10 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
 
             const service = new TestablePlaceAiOverviewService(
                 placeRepo as never,
-                new ConfigService({ gemini: { apiKey: '' } }),
+                new ConfigService({
+                    placeOverview: { provider: 'gemini' },
+                    gemini: { apiKey: '' },
+                }),
                 new PlaceEnrichmentMapper(),
             );
 
@@ -3673,6 +3677,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             const service = new TestablePlaceAiOverviewService(
                 placeRepo as never,
                 new ConfigService({
+                    placeOverview: { provider: 'gemini' },
                     gemini: {
                         apiKey: 'gemini-live-key',
                         model: 'gemini-3.5-flash-lite',
@@ -3819,6 +3824,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             const service = new TestablePlaceAiOverviewService(
                 placeRepo as never,
                 new ConfigService({
+                    placeOverview: { provider: 'gemini' },
                     gemini: {
                         apiKey: 'gemini-lock-key',
                         model: 'gemini-3.5-flash-lite',
@@ -3880,6 +3886,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             const service = new TestablePlaceAiOverviewService(
                 placeRepo as never,
                 new ConfigService({
+                    placeOverview: { provider: 'gemini' },
                     gemini: {
                         apiKey: 'gemini-err-key',
                         model: 'gemini-3.5-flash-lite',
