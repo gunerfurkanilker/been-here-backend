@@ -20,6 +20,7 @@ import { PlaceAiOverviewService } from './services/place-ai-overview.service';
 import { PlaceAutoSeedService } from './services/place-auto-seed.service';
 import { PlaceGoogleSyncService } from './services/place-google-sync.service';
 import { PlaceListsService } from './services/place-lists.service';
+import { PlaceWikipediaSummaryService } from './services/place-wikipedia-summary.service';
 import { PlaceRelationsService } from './services/place-relations.service';
 
 @Module({
@@ -44,6 +45,7 @@ import { PlaceRelationsService } from './services/place-relations.service';
         PlaceCandidatePolicy,
         PlaceRelationsService,
         PlaceListsService,
+        PlaceWikipediaSummaryService,
         PlaceAiOverviewService,
         PlaceGoogleSyncService,
         PlaceAutoSeedService,

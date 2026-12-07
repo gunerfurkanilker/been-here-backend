@@ -6,6 +6,11 @@ export const DEFAULT_GEMINI_AI_OVERVIEW_MODEL = 'gemini-3.5-flash-lite';
 
 export const AI_OVERVIEW_MAX_SOURCES = 4;
 
+/** Wikipedia kaynaklı özetlerde ai_overview_translations[lang].model alanına yazılan değer. */
+export const WIKIPEDIA_OVERVIEW_MODEL = 'wikipedia';
+/** Wikipedia'da karşılığı bulunamayan mekan+dil için tekrar denemeden önce beklenecek süre. */
+export const WIKIPEDIA_MISS_TTL_MS = 6 * 60 * 60 * 1000;
+
 export const AI_OVERVIEW_JSON_SCHEMA: Record<string, unknown> = {
     type: 'object',
     properties: {

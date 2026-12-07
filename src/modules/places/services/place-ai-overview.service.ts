@@ -1,5 +1,10 @@
 import { GoogleGenAI } from '@google/genai';
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+    Injectable,
+    Logger,
+    NotFoundException,
+    Optional,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -9,6 +14,8 @@ import {
     AI_OVERVIEW_JSON_SCHEMA,
     AI_OVERVIEW_MAX_SOURCES,
     DEFAULT_GEMINI_AI_OVERVIEW_MODEL,
+    WIKIPEDIA_MISS_TTL_MS,
+    WIKIPEDIA_OVERVIEW_MODEL,
 } from '../constants/places.constants';
 import {
     Place,
@@ -17,6 +24,7 @@ import {
     PlaceAiOverviewSource,
 } from '../entities/place.entity';
 import { PlaceEnrichmentMapper } from '../mappers/place-enrichment.mapper';
+import { PlaceWikipediaSummaryService } from './place-wikipedia-summary.service';
 import {
     PlaceAiOverviewResponse,
     PlaceAiOverviewUnavailableReason,
@@ -29,17 +37,26 @@ export class PlaceAiOverviewService {
         string,
         Promise<PlaceAiOverviewResponse>
     >();
+    /** Wikipedia'da karşılığı bulunamayan mekan+dil için tekrar sorgu yapmama süresi (bellek içi). */
+    private readonly wikipediaMissUntil = new Map<string, number>();
+    private readonly wikipediaSummary: PlaceWikipediaSummaryService;
 
     constructor(
         @InjectRepository(Place)
         private readonly placeRepo: Repository<Place>,
         private readonly configService: ConfigService,
         private readonly enrichmentMapper: PlaceEnrichmentMapper,
-    ) {}
+        @Optional() wikipediaSummary?: PlaceWikipediaSummaryService,
+    ) {
+        this.wikipediaSummary =
+            wikipediaSummary ?? new PlaceWikipediaSummaryService(configService);
+    }
 
     /**
-     * Mekan için resmi @google/genai Interactions API + Google Search Grounding destekli
-     * "AI Bakışı" özetini döner ve dil bazlı olarak PostgreSQL JSONB üzerinde önbellekler.
+     * Mekan özetini ("AI Bakışı" kartı) döner ve dil bazlı olarak PostgreSQL JSONB üzerinde önbellekler.
+     * Kaynak PLACE_OVERVIEW_PROVIDER ile seçilir:
+     *   - wikipedia (varsayılan): Ücretsiz, kota/API key gerektirmez.
+     *   - gemini: @google/genai Interactions API + Google Search Grounding (ücretli tier gerektirir).
      */
     public async getPlaceAiOverview(
         placeId: string,
@@ -61,6 +78,12 @@ export class PlaceAiOverviewService {
             );
         }
 
+        if (this.resolveProvider() === 'wikipedia') {
+            return this.runWithLock(place.id, lang, () =>
+                this.generateAndCacheWikipediaOverview(place, lang),
+            );
+        }
+
         const apiKey = this.configService?.get<string>('gemini.apiKey')?.trim();
         if (!apiKey) {
             return this.buildUnavailableAiOverview(
@@ -70,22 +93,111 @@ export class PlaceAiOverviewService {
             );
         }
 
-        const lockKey = `${place.id}:${lang}`;
+        return this.runWithLock(place.id, lang, () =>
+            this.generateAndCachePlaceAiOverview(place, lang, apiKey),
+        );
+    }
+
+    private resolveProvider(): 'wikipedia' | 'gemini' {
+        const raw = this.configService
+            ?.get<string>('placeOverview.provider')
+            ?.trim()
+            .toLowerCase();
+        return raw === 'gemini' ? 'gemini' : 'wikipedia';
+    }
+
+    private runWithLock(
+        placeId: string,
+        lang: string,
+        task: () => Promise<PlaceAiOverviewResponse>,
+    ): Promise<PlaceAiOverviewResponse> {
+        const lockKey = `${placeId}:${lang}`;
         const existingInFlight = this.inFlightAiOverviewLocks.get(lockKey);
         if (existingInFlight) {
             return existingInFlight;
         }
 
-        const taskPromise = this.generateAndCachePlaceAiOverview(
-            place,
-            lang,
-            apiKey,
-        ).finally(() => {
+        const taskPromise = task().finally(() => {
             this.inFlightAiOverviewLocks.delete(lockKey);
         });
 
         this.inFlightAiOverviewLocks.set(lockKey, taskPromise);
         return taskPromise;
+    }
+
+    private async generateAndCacheWikipediaOverview(
+        place: Place,
+        lang: string,
+    ): Promise<PlaceAiOverviewResponse> {
+        const missKey = `${place.id}:${lang}`;
+        const missUntil = this.wikipediaMissUntil.get(missKey);
+        if (missUntil && missUntil > Date.now()) {
+            return this.buildUnavailableAiOverview(place.id, lang, 'NOT_FOUND');
+        }
+
+        let summary: Awaited<
+            ReturnType<PlaceWikipediaSummaryService['findPlaceSummary']>
+        >;
+        try {
+            summary = await this.wikipediaSummary.findPlaceSummary(place, lang);
+        } catch (error) {
+            this.logger.warn(
+                `Wikipedia overview lookup failed for place ${place.id} (${lang}): ${
+                    error instanceof Error ? error.message : String(error)
+                }`,
+            );
+            return this.buildUnavailableAiOverview(
+                place.id,
+                lang,
+                'GENERATION_FAILED',
+            );
+        }
+
+        if (!summary) {
+            this.wikipediaMissUntil.set(
+                missKey,
+                Date.now() + WIKIPEDIA_MISS_TTL_MS,
+            );
+            return this.buildUnavailableAiOverview(place.id, lang, 'NOT_FOUND');
+        }
+        this.wikipediaMissUntil.delete(missKey);
+
+        const entry: PlaceAiOverviewEntry = {
+            summary: summary.extract,
+            section_title: this.wikipediaSummary.stripQualifier(summary.title),
+            bullets: [],
+            sources: [
+                { title: `Wikipedia: ${summary.title}`, url: summary.url },
+            ],
+            model: WIKIPEDIA_OVERVIEW_MODEL,
+            generated_at: new Date().toISOString(),
+        };
+        return this.persistOverviewEntry(place, lang, entry);
+    }
+
+    private async persistOverviewEntry(
+        place: Place,
+        lang: string,
+        entry: PlaceAiOverviewEntry,
+    ): Promise<PlaceAiOverviewResponse> {
+        place.ai_overview_translations = {
+            ...(place.ai_overview_translations || {}),
+            [lang]: entry,
+        };
+
+        try {
+            await this.placeRepo.save(place);
+        } catch (saveError) {
+            this.logger.warn(
+                `Generated overview for place ${place.id} (${lang}) but failed to persist cache: ${
+                    saveError instanceof Error
+                        ? saveError.message
+                        : String(saveError)
+                }`,
+            );
+        }
+
+        return this.formatAiOverviewResponse(place.id, lang, entry, false);
     }
 
     private isValidAiOverviewEntry(
@@ -601,24 +713,7 @@ export class PlaceAiOverviewService {
                 generated_at: new Date().toISOString(),
             };
 
-            place.ai_overview_translations = {
-                ...(place.ai_overview_translations || {}),
-                [lang]: entry,
-            };
-
-            try {
-                await this.placeRepo.save(place);
-            } catch (saveError) {
-                this.logger.warn(
-                    `Generated AI Overview for place ${place.id} (${lang}) but failed to persist cache: ${
-                        saveError instanceof Error
-                            ? saveError.message
-                            : String(saveError)
-                    }`,
-                );
-            }
-
-            return this.formatAiOverviewResponse(place.id, lang, entry, false);
+            return await this.persistOverviewEntry(place, lang, entry);
         } catch (error) {
             this.logger.warn(
                 `Gemini AI Overview generation failed for place ${place.id} (${lang}): ${

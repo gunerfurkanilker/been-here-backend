@@ -60,6 +60,12 @@ export const geminiConfig = registerAs('gemini', () => ({
     model: process.env.GEMINI_MODEL ?? 'gemini-3.5-flash-lite',
 }));
 
+export const placeOverviewConfig = registerAs('placeOverview', () => ({
+    // wikipedia (varsayılan, ücretsiz) | gemini (Google Search grounding için ücretli tier gerekir)
+    provider: process.env.PLACE_OVERVIEW_PROVIDER ?? 'wikipedia',
+    wikipediaUserAgent: process.env.WIKIPEDIA_USER_AGENT ?? '',
+}));
+
 export const r2Config = registerAs('r2', () => ({
     accountId: process.env.R2_ACCOUNT_ID ?? '',
     accessKeyId: process.env.R2_ACCESS_KEY_ID ?? '',

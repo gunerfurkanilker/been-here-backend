@@ -108,7 +108,7 @@ export interface SeedTopRatedPlacesResult {
 }
 
 export type PlaceAiOverviewUnavailableReason =
-    'NO_API_KEY' | 'GENERATION_FAILED';
+    'NO_API_KEY' | 'GENERATION_FAILED' | 'NOT_FOUND';
 
 export interface PlaceAiOverviewResponse {
     place_id: string;
