@@ -3,7 +3,10 @@ import { ConfigService } from '@nestjs/config';
 import { Place } from '../entities/place.entity';
 
 export const DEFAULT_WIKIPEDIA_USER_AGENT =
-    'BeenHereBackend/1.0 (place overview; server-side summary fetcher)';
+    'BeenHereBackend/1.0 (place overview; set WIKIPEDIA_USER_AGENT with contact info)';
+
+/** Yedek dil: istek dilinin Wikipedia'sında bulunamazsa burada aranır. */
+export const WIKIPEDIA_FALLBACK_LANG = 'en';
 
 /** Mekanın koordinatına bu yarıçaptaki Wikipedia maddeleri aday kabul edilir (API üst sınırı 10 km). */
 const WIKIPEDIA_GEOSEARCH_RADIUS_METERS = 10_000;
@@ -13,119 +16,260 @@ const WIKIPEDIA_SEARCH_MAX_DISTANCE_METERS = 25_000;
 const WIKIPEDIA_SEARCH_LIMIT = 5;
 const WIKIPEDIA_REQUEST_TIMEOUT_MS = 8_000;
 const WIKIPEDIA_SUMMARY_MAX_CHARS = 700;
+/** Wikimedia önerisi: aynı anda en fazla 3 istek. Biz 2 ile sınırlıyoruz. */
+const WIKIPEDIA_MAX_CONCURRENT_REQUESTS = 2;
+/** 429/503 yanıtında Retry-After yoksa (veya daha kısaysa) beklenecek minimum süre. */
+const WIKIPEDIA_MIN_COOLDOWN_MS = 30_000;
+const WIKIPEDIA_MAX_COOLDOWN_MS = 15 * 60_000;
 
 export interface WikipediaPlaceSummary {
     lang: string;
     title: string;
-    description: string | null;
     extract: string;
     url: string;
 }
 
-interface WikipediaRestSummary {
-    type?: string;
+/** Wikipedia 429/503 döndü ya da bekleme süresi (cooldown) içindeyiz. Sonuç "bulunamadı" sayılmamalı. */
+export class WikipediaRateLimitedError extends Error {
+    constructor(public readonly retryAt: number) {
+        super(
+            `Wikipedia rate limited; retry after ${new Date(retryAt).toISOString()}`,
+        );
+        this.name = 'WikipediaRateLimitedError';
+    }
+}
+
+/** Ağ hatası / beklenmeyen HTTP durumu. Sonuç "bulunamadı" sayılmamalı. */
+export class WikipediaRequestError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'WikipediaRequestError';
+    }
+}
+
+interface WikiPage {
     title?: string;
-    description?: string;
+    missing?: boolean;
     extract?: string;
-    coordinates?: { lat?: number; lon?: number };
-    content_urls?: { desktop?: { page?: string } };
+    pageprops?: Record<string, unknown>;
+    coordinates?: { lat?: number; lon?: number }[];
+    langlinks?: { lang?: string; title?: string }[];
+}
+
+interface WikiQueryResponse {
+    query?: {
+        pages?: WikiPage[];
+        geosearch?: { title?: string; dist?: number }[];
+    };
 }
 
 /**
- * Wikipedia (MediaWiki Action API + REST summary) üzerinden mekan özeti bulur.
- * Ücretsizdir, API key veya kota gerektirmez. Eşleşme mantığı:
- *   1. İstenen dilin Wikipedia'sında mekanın koordinatı çevresindeki maddeler (geosearch) içinden adı eşleşen en yakın madde
- *   2. Yoksa isim + şehir ile metin araması; adı eşleşen ve koordinatı mekana yakın madde
- *   3. Yoksa İngilizce Wikipedia'da aynı arama, bulunursa istenen dildeki karşılığına (langlink) geçiş
- * Hiçbiri tutmazsa null döner (yanlış maddeyi göstermektense özet göstermemek tercih edilir).
+ * Wikipedia (MediaWiki Action API) üzerinden mekan özeti bulur. Ücretsizdir, API key veya kota gerektirmez.
+ *
+ * Akış (dil parametriktir, istekte gelen `lang` kullanılır):
+ *   1. `{lang}.wikipedia.org`: koordinat çevresindeki (geosearch) maddelerden adı eşleşen en yakını,
+ *      yoksa isim + şehir metin araması (madde koordinatı mekana yakın olmalı).
+ *   2. Bulunamazsa `en.wikipedia.org`'da aynı arama (fallback). Maddenin `{lang}` karşılığı varsa o dildeki
+ *      özet, yoksa İngilizce özet döner.
+ *
+ * Wikimedia kurallarına uyum: tanımlayıcı User-Agent, en fazla 2 eşzamanlı istek, 429/503'te Retry-After
+ * kadar (en az 30 sn) tüm isteklerin durdurulması.
  */
 @Injectable()
 export class PlaceWikipediaSummaryService {
     private readonly logger = new Logger(PlaceWikipediaSummaryService.name);
 
+    // Limiter durumu süreç genelinde (tüm servis örnekleri için) ortaktır.
+    private static activeRequests = 0;
+    private static readonly waitQueue: (() => void)[] = [];
+    private static cooldownUntil = 0;
+    private static userAgentWarningLogged = false;
+
     constructor(private readonly configService?: ConfigService) {}
 
+    /** Testler için limiter durumunu sıfırlar. */
+    public static resetRateLimiterForTests(): void {
+        PlaceWikipediaSummaryService.activeRequests = 0;
+        PlaceWikipediaSummaryService.waitQueue.length = 0;
+        PlaceWikipediaSummaryService.cooldownUntil = 0;
+    }
+
+    /**
+     * @throws WikipediaRateLimitedError | WikipediaRequestError: bu durumlarda sonuç "bulunamadı" olarak önbelleğe yazılmamalı.
+     * @returns null yalnızca Wikipedia'ya sorulup gerçekten eşleşen madde bulunamadığında.
+     */
     public async findPlaceSummary(
         place: Place,
         rawLang: string,
     ): Promise<WikipediaPlaceSummary | null> {
         const lang = this.normalizeWikiLang(rawLang);
         const coords = this.extractCoordinates(place);
-        const localName =
-            place.name_translations?.[lang]?.trim() ||
-            place.default_name?.trim() ||
-            '';
-        if (!localName) {
+
+        const localNames = this.collectCandidateNames(place, lang);
+        if (localNames.length === 0) {
             return null;
         }
 
-        const localTitle = await this.findMatchingTitle(
+        const localPage = await this.findMatchingPage(
             lang,
-            this.collectCandidateNames(place, lang),
+            localNames,
             place.city,
             coords,
         );
-        if (localTitle) {
-            const summary = await this.fetchSummary(lang, localTitle);
-            if (summary) return summary;
+        if (localPage) {
+            return this.toSummary(lang, localPage);
         }
 
-        if (lang === 'en') {
+        if (lang === WIKIPEDIA_FALLBACK_LANG) {
             return null;
         }
 
-        const englishTitle = await this.findMatchingTitle(
-            'en',
-            this.collectCandidateNames(place, 'en'),
-            place.city,
+        const fallbackPage = await this.findMatchingPage(
+            WIKIPEDIA_FALLBACK_LANG,
+            this.collectCandidateNames(place, WIKIPEDIA_FALLBACK_LANG),
+            // Şehir adı istek dilinde kaydedildiği için (örn. "Viyana") yedek dildeki aramaya eklenmez.
+            null,
             coords,
-        );
-        if (!englishTitle) {
-            return null;
-        }
-        const translatedTitle = await this.fetchLangLinkTitle(
-            englishTitle,
             lang,
         );
-        if (!translatedTitle) {
+        if (!fallbackPage) {
             return null;
         }
-        return this.fetchSummary(lang, translatedTitle);
+
+        const translatedTitle = fallbackPage.langlinks?.find(
+            (l) => l.lang === lang,
+        )?.title;
+        if (translatedTitle) {
+            const translatedPage = await this.fetchPageDetails(
+                lang,
+                translatedTitle,
+            );
+            const translated = translatedPage
+                ? this.toSummary(lang, translatedPage)
+                : null;
+            if (translated) return translated;
+        }
+        return this.toSummary(WIKIPEDIA_FALLBACK_LANG, fallbackPage);
     }
 
     /**
-     * Ağ çağrısı; unit testlerde spy/mock edilebilmesi için protected tutulur.
-     * Hata ya da 2xx dışı yanıtta null döner.
+     * Ağ çağrısı; unit testlerde mock edilebilmesi için protected tutulur.
+     * 404'te null döner; 429/503'te WikipediaRateLimitedError, diğer hatalarda WikipediaRequestError fırlatır.
      */
     protected async fetchJson(url: string): Promise<unknown> {
+        await this.acquireSlot();
         try {
-            const response = await fetch(url, {
-                headers: {
-                    'User-Agent':
-                        this.configService
-                            ?.get<string>('placeOverview.wikipediaUserAgent')
-                            ?.trim() || DEFAULT_WIKIPEDIA_USER_AGENT,
-                    Accept: 'application/json',
-                },
-                signal: AbortSignal.timeout(WIKIPEDIA_REQUEST_TIMEOUT_MS),
-            });
-            if (!response.ok) {
-                if (response.status !== 404) {
-                    this.logger.warn(
-                        `Wikipedia request failed with HTTP ${response.status}: ${url}`,
-                    );
-                }
+            this.assertNotCoolingDown();
+            let response: Response;
+            try {
+                response = await fetch(url, {
+                    headers: {
+                        'User-Agent': this.resolveUserAgent(),
+                        Accept: 'application/json',
+                    },
+                    signal: AbortSignal.timeout(WIKIPEDIA_REQUEST_TIMEOUT_MS),
+                });
+            } catch (error) {
+                throw new WikipediaRequestError(
+                    `Wikipedia request error: ${
+                        error instanceof Error ? error.message : String(error)
+                    }`,
+                );
+            }
+
+            if (response.status === 429 || response.status === 503) {
+                const retryAt = this.startCooldown(
+                    response.headers.get('retry-after'),
+                );
+                this.logger.warn(
+                    `Wikipedia returned HTTP ${response.status}; pausing Wikipedia requests until ${new Date(
+                        retryAt,
+                    ).toISOString()}. If this repeats, set WIKIPEDIA_USER_AGENT to "AppName/1.0 (contact email or URL)".`,
+                );
+                throw new WikipediaRateLimitedError(retryAt);
+            }
+            if (response.status === 404) {
                 return null;
             }
+            if (!response.ok) {
+                throw new WikipediaRequestError(
+                    `Wikipedia request failed with HTTP ${response.status}`,
+                );
+            }
             return (await response.json()) as unknown;
-        } catch (error) {
-            this.logger.warn(
-                `Wikipedia request error for ${url}: ${
-                    error instanceof Error ? error.message : String(error)
-                }`,
-            );
-            return null;
+        } finally {
+            this.releaseSlot();
         }
+    }
+
+    private resolveUserAgent(): string {
+        const configured = this.configService
+            ?.get<string>('placeOverview.wikipediaUserAgent')
+            ?.trim();
+        if (configured) {
+            return configured;
+        }
+        if (!PlaceWikipediaSummaryService.userAgentWarningLogged) {
+            PlaceWikipediaSummaryService.userAgentWarningLogged = true;
+            this.logger.warn(
+                'WIKIPEDIA_USER_AGENT is not set. Wikimedia throttles clients without contact info; set it to e.g. "BeenHere/1.0 (you@example.com)".',
+            );
+        }
+        return DEFAULT_WIKIPEDIA_USER_AGENT;
+    }
+
+    private assertNotCoolingDown(): void {
+        const until = PlaceWikipediaSummaryService.cooldownUntil;
+        if (until > Date.now()) {
+            throw new WikipediaRateLimitedError(until);
+        }
+    }
+
+    private startCooldown(retryAfterHeader: string | null): number {
+        let waitMs = WIKIPEDIA_MIN_COOLDOWN_MS;
+        if (retryAfterHeader) {
+            const seconds = Number(retryAfterHeader);
+            if (Number.isFinite(seconds)) {
+                waitMs = Math.max(waitMs, seconds * 1000);
+            } else {
+                const date = Date.parse(retryAfterHeader);
+                if (Number.isFinite(date)) {
+                    waitMs = Math.max(waitMs, date - Date.now());
+                }
+            }
+        }
+        waitMs = Math.min(waitMs, WIKIPEDIA_MAX_COOLDOWN_MS);
+        PlaceWikipediaSummaryService.cooldownUntil = Math.max(
+            PlaceWikipediaSummaryService.cooldownUntil,
+            Date.now() + waitMs,
+        );
+        return PlaceWikipediaSummaryService.cooldownUntil;
+    }
+
+    private async acquireSlot(): Promise<void> {
+        if (
+            PlaceWikipediaSummaryService.activeRequests <
+            WIKIPEDIA_MAX_CONCURRENT_REQUESTS
+        ) {
+            PlaceWikipediaSummaryService.activeRequests += 1;
+            return;
+        }
+        await new Promise<void>((resolve) =>
+            PlaceWikipediaSummaryService.waitQueue.push(resolve),
+        );
+    }
+
+    private releaseSlot(): void {
+        const next = PlaceWikipediaSummaryService.waitQueue.shift();
+        if (next) {
+            // Slot doğrudan sıradaki isteğe devredilir (activeRequests değişmez).
+            next();
+            return;
+        }
+        PlaceWikipediaSummaryService.activeRequests = Math.max(
+            0,
+            PlaceWikipediaSummaryService.activeRequests - 1,
+        );
     }
 
     private normalizeWikiLang(rawLang: string): string {
@@ -134,11 +278,7 @@ export class PlaceWikipediaSummaryService {
     }
 
     private collectCandidateNames(place: Place, lang: string): string[] {
-        const names = [
-            place.name_translations?.[lang],
-            place.default_name,
-            ...(lang === 'en' ? [] : [place.name_translations?.en]),
-        ]
+        const names = [place.name_translations?.[lang], place.default_name]
             .filter((n): n is string => typeof n === 'string')
             .map((n) => n.trim())
             .filter((n) => n.length > 0);
@@ -167,6 +307,7 @@ export class PlaceWikipediaSummaryService {
 
     private apiUrl(lang: string, params: Record<string, string>): string {
         const query = new URLSearchParams({
+            action: 'query',
             format: 'json',
             formatversion: '2',
             ...params,
@@ -174,135 +315,132 @@ export class PlaceWikipediaSummaryService {
         return `https://${lang}.wikipedia.org/w/api.php?${query.toString()}`;
     }
 
-    private async findMatchingTitle(
+    /** Tek istekte giriş paragrafı, anlam ayrımı bayrağı, koordinat ve (istenirse) dil karşılığı. */
+    private detailParams(langlinkTarget?: string): Record<string, string> {
+        return {
+            prop: langlinkTarget
+                ? 'extracts|pageprops|coordinates|langlinks'
+                : 'extracts|pageprops|coordinates',
+            exintro: '1',
+            explaintext: '1',
+            ppprop: 'disambiguation',
+            redirects: '1',
+            ...(langlinkTarget ? { lllang: langlinkTarget } : {}),
+        };
+    }
+
+    private async fetchPageDetails(
+        lang: string,
+        title: string,
+        langlinkTarget?: string,
+    ): Promise<WikiPage | null> {
+        const data = (await this.fetchJson(
+            this.apiUrl(lang, {
+                titles: title,
+                ...this.detailParams(langlinkTarget),
+            }),
+        )) as WikiQueryResponse | null;
+        const page = data?.query?.pages?.[0];
+        if (!page || page.missing || this.isDisambiguation(page)) {
+            return null;
+        }
+        return page;
+    }
+
+    private async findMatchingPage(
         lang: string,
         names: string[],
         city: string | null,
         coords: { lat: number; lon: number } | null,
-    ): Promise<string | null> {
+        langlinkTarget?: string,
+    ): Promise<WikiPage | null> {
         if (names.length === 0) return null;
 
         if (coords) {
             const geoData = (await this.fetchJson(
                 this.apiUrl(lang, {
-                    action: 'query',
                     list: 'geosearch',
                     gscoord: `${coords.lat}|${coords.lon}`,
                     gsradius: String(WIKIPEDIA_GEOSEARCH_RADIUS_METERS),
                     gslimit: String(WIKIPEDIA_GEOSEARCH_LIMIT),
                 }),
-            )) as {
-                query?: { geosearch?: { title?: string; dist?: number }[] };
-            } | null;
-            const nearby = (geoData?.query?.geosearch ?? [])
+            )) as WikiQueryResponse | null;
+            const nearbyMatch = (geoData?.query?.geosearch ?? [])
                 .filter(
                     (r): r is { title: string; dist?: number } =>
                         typeof r?.title === 'string',
                 )
-                .sort((a, b) => (a.dist ?? 0) - (b.dist ?? 0));
-            const nearbyMatch = nearby.find((r) =>
-                names.some((n) => this.namesMatch(n, r.title)),
-            );
+                .sort((a, b) => (a.dist ?? 0) - (b.dist ?? 0))
+                .find((r) => names.some((n) => this.namesMatch(n, r.title)));
             if (nearbyMatch) {
-                return nearbyMatch.title;
+                const page = await this.fetchPageDetails(
+                    lang,
+                    nearbyMatch.title,
+                    langlinkTarget,
+                );
+                if (page) return page;
             }
         }
 
         const searchTerm = [names[0], city?.trim()].filter(Boolean).join(' ');
         const searchData = (await this.fetchJson(
             this.apiUrl(lang, {
-                action: 'query',
-                list: 'search',
-                srsearch: searchTerm,
-                srlimit: String(WIKIPEDIA_SEARCH_LIMIT),
+                generator: 'search',
+                gsrsearch: searchTerm,
+                gsrlimit: String(WIKIPEDIA_SEARCH_LIMIT),
+                ...this.detailParams(langlinkTarget),
             }),
-        )) as { query?: { search?: { title?: string }[] } } | null;
-        const searchTitles = (searchData?.query?.search ?? [])
-            .map((r) => r?.title)
-            .filter((t): t is string => typeof t === 'string')
-            .filter((t) => names.some((n) => this.namesMatch(n, t)));
+        )) as WikiQueryResponse | null;
+        const candidates = (searchData?.query?.pages ?? []).filter(
+            (p): p is WikiPage & { title: string } =>
+                typeof p?.title === 'string' &&
+                !this.isDisambiguation(p) &&
+                names.some((n) => this.namesMatch(n, p.title as string)),
+        );
 
-        for (const title of searchTitles) {
-            const summary = await this.fetchRestSummary(lang, title);
-            if (!summary || summary.type === 'disambiguation') continue;
-            const lat = summary.coordinates?.lat;
-            const lon = summary.coordinates?.lon;
+        for (const page of candidates) {
+            const lat = page.coordinates?.[0]?.lat;
+            const lon = page.coordinates?.[0]?.lon;
             if (coords && typeof lat === 'number' && typeof lon === 'number') {
                 if (
                     this.distanceMeters(coords, { lat, lon }) <=
                     WIKIPEDIA_SEARCH_MAX_DISTANCE_METERS
                 ) {
-                    return title;
+                    return page;
                 }
                 continue;
             }
             // Koordinatsız maddede yalnızca birebir isim eşleşmesi kabul edilir.
-            if (
-                names.some(
-                    (n) =>
-                        this.normalizeName(n) ===
-                        this.normalizeName(this.stripQualifier(title)),
-                )
-            ) {
-                return title;
+            const normalizedTitle = this.normalizeName(
+                this.stripQualifier(page.title),
+            );
+            if (names.some((n) => this.normalizeName(n) === normalizedTitle)) {
+                return page;
             }
         }
         return null;
     }
 
-    private async fetchLangLinkTitle(
-        englishTitle: string,
-        targetLang: string,
-    ): Promise<string | null> {
-        const data = (await this.fetchJson(
-            this.apiUrl('en', {
-                action: 'query',
-                prop: 'langlinks',
-                titles: englishTitle,
-                lllang: targetLang,
-                redirects: '1',
-            }),
-        )) as {
-            query?: { pages?: { langlinks?: { title?: string }[] }[] };
-        } | null;
-        const title = data?.query?.pages?.[0]?.langlinks?.[0]?.title;
-        return typeof title === 'string' && title.trim() ? title : null;
+    private isDisambiguation(page: WikiPage): boolean {
+        return Boolean(page.pageprops && 'disambiguation' in page.pageprops);
     }
 
-    private async fetchRestSummary(
+    private toSummary(
         lang: string,
-        title: string,
-    ): Promise<WikipediaRestSummary | null> {
-        const encoded = encodeURIComponent(title.replace(/ /g, '_'));
-        const data = await this.fetchJson(
-            `https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encoded}`,
-        );
-        return data && typeof data === 'object' ? data : null;
-    }
-
-    private async fetchSummary(
-        lang: string,
-        title: string,
-    ): Promise<WikipediaPlaceSummary | null> {
-        const summary = await this.fetchRestSummary(lang, title);
-        if (!summary || summary.type === 'disambiguation') {
+        page: WikiPage,
+    ): WikipediaPlaceSummary | null {
+        const title = page.title?.trim();
+        const extract = this.truncateExtract(page.extract ?? '');
+        if (!title || !extract) {
             return null;
         }
-        const extract = this.truncateExtract(summary.extract ?? '');
-        if (!extract) {
-            return null;
-        }
-        const resolvedTitle = summary.title?.trim() || title;
         return {
             lang,
-            title: resolvedTitle,
-            description: summary.description?.trim() || null,
+            title,
             extract,
-            url:
-                summary.content_urls?.desktop?.page ||
-                `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(
-                    resolvedTitle.replace(/ /g, '_'),
-                )}`,
+            url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(
+                title.replace(/ /g, '_'),
+            )}`,
         };
     }
 

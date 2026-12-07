@@ -24,7 +24,10 @@ import {
     PlaceAiOverviewSource,
 } from '../entities/place.entity';
 import { PlaceEnrichmentMapper } from '../mappers/place-enrichment.mapper';
-import { PlaceWikipediaSummaryService } from './place-wikipedia-summary.service';
+import {
+    PlaceWikipediaSummaryService,
+    WikipediaRateLimitedError,
+} from './place-wikipedia-summary.service';
 import {
     PlaceAiOverviewResponse,
     PlaceAiOverviewUnavailableReason,
@@ -141,6 +144,14 @@ export class PlaceAiOverviewService {
         try {
             summary = await this.wikipediaSummary.findPlaceSummary(place, lang);
         } catch (error) {
+            // Hata/rate limit durumunda "bulunamadı" önbelleğine yazılmaz; sonraki istekte tekrar denenir.
+            if (error instanceof WikipediaRateLimitedError) {
+                return this.buildUnavailableAiOverview(
+                    place.id,
+                    lang,
+                    'RATE_LIMITED',
+                );
+            }
             this.logger.warn(
                 `Wikipedia overview lookup failed for place ${place.id} (${lang}): ${
                     error instanceof Error ? error.message : String(error)
@@ -167,7 +178,13 @@ export class PlaceAiOverviewService {
             section_title: this.wikipediaSummary.stripQualifier(summary.title),
             bullets: [],
             sources: [
-                { title: `Wikipedia: ${summary.title}`, url: summary.url },
+                {
+                    title:
+                        summary.lang === lang
+                            ? `Wikipedia: ${summary.title}`
+                            : `Wikipedia (${summary.lang.toUpperCase()}): ${summary.title}`,
+                    url: summary.url,
+                },
             ],
             model: WIKIPEDIA_OVERVIEW_MODEL,
             generated_at: new Date().toISOString(),
