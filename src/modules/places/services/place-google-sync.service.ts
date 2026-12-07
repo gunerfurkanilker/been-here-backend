@@ -424,7 +424,7 @@ export class PlaceGoogleSyncService {
         if (apiKey) {
             try {
                 const fields =
-                    'id,displayName,businessStatus,types,location,regularOpeningHours,addressComponents,rating,editorialSummary,formattedAddress,photos';
+                    'id,displayName,businessStatus,types,location,regularOpeningHours,utcOffsetMinutes,addressComponents,rating,userRatingCount,editorialSummary,formattedAddress,shortFormattedAddress,primaryTypeDisplayName,photos';
                 const url = `https://places.googleapis.com/v1/places/${encodeURIComponent(
                     place.google_place_id,
                 )}?fields=${fields}`;
@@ -685,7 +685,7 @@ export class PlaceGoogleSyncService {
                             'X-Goog-Api-Key': apiKey,
                             'X-Goog-Maps-Solution-ID': GOOGLE_MAPS_SOLUTION_ID,
                             'X-Goog-FieldMask':
-                                'places.id,places.displayName,places.location,places.types,places.primaryType,places.primaryTypeDisplayName,places.businessStatus,places.regularOpeningHours,places.addressComponents,places.formattedAddress,places.shortFormattedAddress,places.rating,places.userRatingCount,places.editorialSummary,places.photos',
+                                'places.id,places.displayName,places.location,places.types,places.primaryType,places.primaryTypeDisplayName,places.businessStatus,places.regularOpeningHours,places.utcOffsetMinutes,places.addressComponents,places.formattedAddress,places.shortFormattedAddress,places.rating,places.userRatingCount,places.editorialSummary,places.photos',
                         },
                         body: JSON.stringify(requestBody),
                     });

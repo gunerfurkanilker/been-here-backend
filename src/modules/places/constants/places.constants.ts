@@ -56,7 +56,7 @@ export const GOOGLE_PLACES_SEARCH_TEXT_URL =
     'https://places.googleapis.com/v1/places:searchText';
 
 export const GOOGLE_PLACES_SEARCH_FIELD_MASK =
-    'places.id,places.displayName,places.location,places.types,places.primaryType,places.primaryTypeDisplayName,places.businessStatus,places.regularOpeningHours,places.addressComponents,places.formattedAddress,places.shortFormattedAddress,places.rating,places.userRatingCount,places.editorialSummary,places.photos';
+    'places.id,places.displayName,places.location,places.types,places.primaryType,places.primaryTypeDisplayName,places.businessStatus,places.regularOpeningHours,places.utcOffsetMinutes,places.addressComponents,places.formattedAddress,places.shortFormattedAddress,places.rating,places.userRatingCount,places.editorialSummary,places.photos';
 
 export const AUTO_SEED_MAX_TARGETS = 2;
 

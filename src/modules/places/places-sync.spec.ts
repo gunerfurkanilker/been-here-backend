@@ -861,7 +861,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                             'places.primaryTypeDisplayName',
                         );
                         expect(headers['X-Goog-FieldMask']).toBe(
-                            'places.id,places.displayName,places.location,places.types,places.primaryType,places.primaryTypeDisplayName,places.businessStatus,places.regularOpeningHours,places.addressComponents,places.formattedAddress,places.shortFormattedAddress,places.rating,places.userRatingCount,places.editorialSummary,places.photos',
+                            'places.id,places.displayName,places.location,places.types,places.primaryType,places.primaryTypeDisplayName,places.businessStatus,places.regularOpeningHours,places.utcOffsetMinutes,places.addressComponents,places.formattedAddress,places.shortFormattedAddress,places.rating,places.userRatingCount,places.editorialSummary,places.photos',
                         );
 
                         return Promise.resolve({
@@ -1260,7 +1260,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 }
 
                 expect(url).toContain(
-                    'fields=id,displayName,businessStatus,types,location,regularOpeningHours,addressComponents,rating,editorialSummary,formattedAddress,photos',
+                    'fields=id,displayName,businessStatus,types,location,regularOpeningHours,utcOffsetMinutes,addressComponents,rating,userRatingCount,editorialSummary,formattedAddress,shortFormattedAddress,primaryTypeDisplayName,photos',
                 );
                 return Promise.resolve({
                     ok: true,
@@ -3066,7 +3066,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                             'application/json',
                         );
                         expect(headers['X-Goog-FieldMask']).toBe(
-                            'places.id,places.displayName,places.location,places.types,places.primaryType,places.primaryTypeDisplayName,places.businessStatus,places.regularOpeningHours,places.addressComponents,places.formattedAddress,places.shortFormattedAddress,places.rating,places.userRatingCount,places.editorialSummary,places.photos',
+                            'places.id,places.displayName,places.location,places.types,places.primaryType,places.primaryTypeDisplayName,places.businessStatus,places.regularOpeningHours,places.utcOffsetMinutes,places.addressComponents,places.formattedAddress,places.shortFormattedAddress,places.rating,places.userRatingCount,places.editorialSummary,places.photos',
                         );
 
                         const body = parseBody(init?.body);
