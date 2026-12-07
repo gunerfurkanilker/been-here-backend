@@ -34,6 +34,8 @@ export class GeoRegion {
     @Column({ type: 'varchar', length: 160 })
     default_name!: string;
 
+    // GIN indeksi migration ile yönetilir; synchronize:false TypeORM'un onu silmesini engeller
+    @Index('IDX_GEO_REGIONS_NAME_TRANSLATIONS', { synchronize: false })
     @Column({ type: 'jsonb', default: {} })
     name_translations!: Record<string, string>;
 

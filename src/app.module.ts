@@ -16,6 +16,10 @@ import {
     redisConfig,
 } from './config';
 import { DatabaseInitService } from './config/database-init.service';
+import {
+    MIGRATIONS_TABLE_NAME,
+    migrationsGlob,
+} from './database/migrations-path';
 import { FirebaseAuthGuard } from './common/guards/firebase-auth.guard';
 import { SubscriptionTierGuard } from './common/guards/subscription-tier.guard';
 import { UsersModule } from './modules/users/users.module';
@@ -61,6 +65,12 @@ import { GeographyModule } from './modules/geography/geography.module';
                 autoLoadEntities: true,
                 synchronize: configService.get<boolean>(
                     'database.synchronize',
+                    false,
+                ),
+                migrations: [migrationsGlob],
+                migrationsTableName: MIGRATIONS_TABLE_NAME,
+                migrationsRun: configService.get<boolean>(
+                    'database.migrationsRun',
                     true,
                 ),
                 logging: configService.get<boolean>('database.logging', false),
