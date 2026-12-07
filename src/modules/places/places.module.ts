@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { GeographyModule } from '../geography/geography.module';
 import { RouteStop } from '../routes/entities/route-stop.entity';
+import { RouteStats } from '../routes/entities/route-stats.entity';
 import { Route } from '../routes/entities/route.entity';
 import { UsersModule } from '../users/users.module';
 import { PLACE_REFRESH_QUEUE } from './constants/places.constants';
@@ -29,6 +30,7 @@ import { PlaceRelationsService } from './services/place-relations.service';
             PlaceListItem,
             Route,
             RouteStop,
+            RouteStats,
         ]),
         BullModule.registerQueue({
             name: PLACE_REFRESH_QUEUE,

@@ -4,6 +4,7 @@ import { Repository } from 'typeorm';
 import { User } from '../users/entities/user.entity';
 import { Place } from '../places/entities/place.entity';
 import { Route } from '../routes/entities/route.entity';
+import { RouteStats } from '../routes/entities/route-stats.entity';
 import { RouteStop } from '../routes/entities/route-stop.entity';
 import {
     GeographyContinentDto,
@@ -340,9 +341,10 @@ export class GamificationService {
     async recalculateUserTrustScore(userId: string): Promise<number> {
         const stats = await this.routeRepo
             .createQueryBuilder('route')
-            .select('COALESCE(SUM(route.swipe_right_count), 0)', 'rightCount')
-            .addSelect('COALESCE(SUM(route.swipe_left_count), 0)', 'leftCount')
-            .addSelect('COALESCE(SUM(route.fork_count), 0)', 'forkCount')
+            .leftJoin(RouteStats, 'stats', 'stats.route_id = route.id')
+            .select('COALESCE(SUM(stats.swipe_right_count), 0)', 'rightCount')
+            .addSelect('COALESCE(SUM(stats.swipe_left_count), 0)', 'leftCount')
+            .addSelect('COALESCE(SUM(stats.fork_count), 0)', 'forkCount')
             .where('route.user_id = :userId', { userId })
             .getRawOne<{
                 rightCount: string;
@@ -735,6 +737,7 @@ export class GamificationService {
         const qb = this.stopRepo
             .createQueryBuilder('stop')
             .innerJoin(Route, 'r', 'r.id = stop.route_id')
+            .leftJoin(RouteStats, 'rs_stats', 'rs_stats.route_id = r.id')
             .innerJoin(User, 'u', 'u.id = r.user_id')
             .innerJoin(Place, 'p', 'p.id = stop.place_id')
             .select('u.id', 'user_id')
@@ -756,7 +759,7 @@ export class GamificationService {
                         WHEN stop.verification_type = 'PHOTO_VERIFIED' THEN 20
                         ELSE 5
                     END
-                ) + COALESCE(MAX(r.fork_count), 0) * 10 + COALESCE(MAX(r.swipe_right_count), 0) * 2`,
+                ) + COALESCE(MAX(rs_stats.fork_count), 0) * 10 + COALESCE(MAX(rs_stats.swipe_right_count), 0) * 2`,
                 'regional_points',
             )
             .where('stop.verification_type IN (:...verifiedTypes)', {

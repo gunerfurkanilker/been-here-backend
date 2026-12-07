@@ -192,6 +192,28 @@ describe('UsersModule — Profile Sync, Preferences, Rank Label & Public Privacy
                 ]),
             );
         });
+
+        it('transforms whitespace-only bio/home_city to null, uppercases home_country_code, and preserves omitted fields as undefined', async () => {
+            const transformedDto = plainToInstance(UpdateProfileDto, {
+                bio: '  ',
+                home_city: '   ',
+                home_country_code: '  de ',
+            });
+
+            expect(transformedDto.bio).toBeNull();
+            expect(transformedDto.home_city).toBeNull();
+            expect(transformedDto.home_country_code).toBe('DE');
+            expect(await validate(transformedDto)).toHaveLength(0);
+
+            const partialPatchDto = plainToInstance(UpdateProfileDto, {
+                home_country_code: '  fr ',
+            });
+
+            expect(partialPatchDto.home_country_code).toBe('FR');
+            expect(partialPatchDto.bio).toBeUndefined();
+            expect(partialPatchDto.home_city).toBeUndefined();
+            expect(await validate(partialPatchDto)).toHaveLength(0);
+        });
     });
 
     describe('getRankLabel, getMe & getPublicProfile', () => {

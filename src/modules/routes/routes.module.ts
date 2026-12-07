@@ -9,6 +9,8 @@ import { User } from '../users/entities/user.entity';
 import { UsersModule } from '../users/users.module';
 import { RouteDocument } from './entities/route-document.entity';
 import { RouteQuestion } from './entities/route-question.entity';
+import { RouteRequirements } from './entities/route-requirements.entity';
+import { RouteStats } from './entities/route-stats.entity';
 import { RouteStay } from './entities/route-stay.entity';
 import { RouteStop } from './entities/route-stop.entity';
 import { Route } from './entities/route.entity';
@@ -32,6 +34,8 @@ import { RouteStopsService } from './services/route-stops.service';
     imports: [
         TypeOrmModule.forFeature([
             Route,
+            RouteRequirements,
+            RouteStats,
             RouteStop,
             RouteStay,
             RouteQuestion,

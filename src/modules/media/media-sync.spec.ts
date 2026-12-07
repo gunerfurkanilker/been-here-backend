@@ -3,16 +3,25 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {
     BadRequestException,
     ForbiddenException,
+    Global,
+    Module,
     NotFoundException,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { Test } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
+import { DataSource } from 'typeorm';
 import { SubscriptionTier } from '../../common/enums';
+import { Route } from '../routes/entities/route.entity';
+import { RouteStop } from '../routes/entities/route-stop.entity';
 import { User } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
 import { RequestPresignedUrlDto } from './dto/media.dto';
+import { MediaModule } from './media.module';
 import { MediaService } from './media.service';
+import { MediaQuotaPolicy } from './policies/media-quota.policy';
 
 jest.mock('@aws-sdk/s3-request-presigner', () => ({
     getSignedUrl: jest.fn(),
@@ -38,16 +47,30 @@ describe('MediaService & DTO — Route Cover & Profile Highlight Sync', () => {
     } as User;
 
     beforeEach(() => {
+        const configService = new ConfigService();
         usersService = new UsersService({} as never);
         routeFindOneMock = jest.fn();
         stopFindOneMock = jest.fn();
         stopFindMock = jest.fn();
 
-        mediaService = new MediaService(
-            new ConfigService(),
+        const routeRepo = { findOne: routeFindOneMock } as never;
+        const stopRepo = {
+            findOne: stopFindOneMock,
+            find: stopFindMock,
+        } as never;
+        const mediaQuotaPolicy = new MediaQuotaPolicy(
+            configService,
             usersService,
-            { findOne: routeFindOneMock } as never,
-            { findOne: stopFindOneMock, find: stopFindMock } as never,
+            routeRepo,
+            stopRepo,
+        );
+
+        mediaService = new MediaService(
+            configService,
+            usersService,
+            routeRepo,
+            stopRepo,
+            mediaQuotaPolicy,
         );
     });
 
@@ -645,11 +668,22 @@ describe('MediaService & DTO — Route Cover & Profile Highlight Sync', () => {
                     bucketName: 'custom-private-bucket',
                 },
             });
+            const routeRepo = { findOne: routeFindOneMock } as never;
+            const stopRepo = {
+                findOne: stopFindOneMock,
+                find: stopFindMock,
+            } as never;
             const customService = new MediaService(
                 customConfig,
                 usersService,
-                { findOne: routeFindOneMock } as never,
-                { findOne: stopFindOneMock, find: stopFindMock } as never,
+                routeRepo,
+                stopRepo,
+                new MediaQuotaPolicy(
+                    customConfig,
+                    usersService,
+                    routeRepo,
+                    stopRepo,
+                ),
             );
 
             const url = await customService.createPresignedDownloadUrl(
@@ -675,11 +709,22 @@ describe('MediaService & DTO — Route Cover & Profile Highlight Sync', () => {
                     bucketName: 'prod-been-here-media',
                 },
             });
+            const routeRepo = { findOne: routeFindOneMock } as never;
+            const stopRepo = {
+                findOne: stopFindOneMock,
+                find: stopFindMock,
+            } as never;
             const r2Service = new MediaService(
                 r2Config,
                 usersService,
-                { findOne: routeFindOneMock } as never,
-                { findOne: stopFindOneMock, find: stopFindMock } as never,
+                routeRepo,
+                stopRepo,
+                new MediaQuotaPolicy(
+                    r2Config,
+                    usersService,
+                    routeRepo,
+                    stopRepo,
+                ),
             );
 
             const url = await r2Service.createPresignedDownloadUrl(
@@ -715,6 +760,188 @@ describe('MediaService & DTO — Route Cover & Profile Highlight Sync', () => {
             await expect(
                 mediaService.createPresignedDownloadUrl(sampleKey, 0),
             ).rejects.toThrow(BadRequestException);
+        });
+    });
+
+    describe('MediaQuotaPolicy — Direct Unit Tests & NestJS DI Wiring', () => {
+        it('getFreeStopMediaLimits returns defaults and respects configured quota values', () => {
+            const defaultPolicy = new MediaQuotaPolicy(
+                new ConfigService(),
+                usersService,
+            );
+            expect(defaultPolicy.getFreeStopMediaLimits()).toEqual({
+                maxPerStop: 3,
+                maxStopsPerRoute: 20,
+                maxPerRoute: 60,
+            });
+
+            const customPolicy = new MediaQuotaPolicy(
+                new ConfigService({
+                    quotas: {
+                        freeMaxPhotosPerStop: 4,
+                        freeMaxStopsPerRoute: 15,
+                    },
+                }),
+                usersService,
+            );
+            expect(customPolicy.getFreeStopMediaLimits()).toEqual({
+                maxPerStop: 4,
+                maxStopsPerRoute: 15,
+                maxPerRoute: 60,
+            });
+        });
+
+        it('validateUploadMimeType enforces document, free, and premium MIME rules', () => {
+            const policy = new MediaQuotaPolicy(
+                new ConfigService(),
+                usersService,
+            );
+
+            expect(() =>
+                policy.validateUploadMimeType(
+                    freeUser,
+                    'ROUTE_DOCUMENT',
+                    'application/pdf',
+                ),
+            ).not.toThrow();
+            expect(() =>
+                policy.validateUploadMimeType(
+                    freeUser,
+                    'ROUTE_DOCUMENT',
+                    'video/mp4',
+                ),
+            ).toThrow(BadRequestException);
+
+            expect(() =>
+                policy.validateUploadMimeType(
+                    freeUser,
+                    'ROUTE_STOP',
+                    'image/webp',
+                ),
+            ).not.toThrow();
+            expect(() =>
+                policy.validateUploadMimeType(
+                    freeUser,
+                    'ROUTE_STOP',
+                    'video/mp4',
+                ),
+            ).toThrow(ForbiddenException);
+            expect(() =>
+                policy.validateUploadMimeType(
+                    freeUser,
+                    'ROUTE_STOP',
+                    'image/png',
+                ),
+            ).toThrow(ForbiddenException);
+
+            expect(() =>
+                policy.validateUploadMimeType(
+                    premiumUser,
+                    'ROUTE_STOP',
+                    'video/mp4',
+                ),
+            ).not.toThrow();
+            expect(() =>
+                policy.validateUploadMimeType(
+                    premiumUser,
+                    'ROUTE_STOP',
+                    'application/pdf',
+                ),
+            ).toThrow(BadRequestException);
+        });
+
+        it('validateStopMediaQuota enforces stop/route photo limits and video restrictions with 0 DB/S3 deps', () => {
+            const policy = new MediaQuotaPolicy(
+                new ConfigService(),
+                usersService,
+            );
+
+            expect(() =>
+                policy.validateStopMediaQuota(
+                    freeUser,
+                    ['a.webp', 'b.jpg', 'c.webp'],
+                    57,
+                ),
+            ).not.toThrow();
+
+            expect(() =>
+                policy.validateStopMediaQuota(freeUser, ['clip.mp4'], 0),
+            ).toThrow(ForbiddenException);
+
+            expect(() =>
+                policy.validateStopMediaQuota(
+                    freeUser,
+                    ['1.webp', '2.webp', '3.webp', '4.webp'],
+                    0,
+                ),
+            ).toThrow(ForbiddenException);
+
+            expect(() =>
+                policy.validateStopMediaQuota(
+                    freeUser,
+                    ['1.webp', '2.webp'],
+                    59,
+                ),
+            ).toThrow(ForbiddenException);
+
+            expect(() =>
+                policy.validateStopMediaQuota(
+                    premiumUser,
+                    ['clip.mp4', '1.webp', '2.webp', '3.webp', '4.webp'],
+                    100,
+                ),
+            ).not.toThrow();
+        });
+
+        it('MediaModule compiles via NestJS DI and resolves MediaQuotaPolicy and MediaService', async () => {
+            const mockRepo = {
+                findOne: jest.fn(),
+                find: jest.fn(),
+                save: jest.fn(),
+            };
+            const mockDataSource = {
+                getRepository: jest.fn(() => mockRepo),
+                createQueryRunner: jest.fn(),
+            };
+
+            @Global()
+            @Module({
+                providers: [{ provide: DataSource, useValue: mockDataSource }],
+                exports: [DataSource],
+            })
+            class MockDataSourceModule {}
+
+            const moduleRef = await Test.createTestingModule({
+                imports: [
+                    ConfigModule.forRoot({ isGlobal: true }),
+                    MockDataSourceModule,
+                    MediaModule,
+                ],
+            })
+                .overrideProvider(getRepositoryToken(Route))
+                .useValue(mockRepo)
+                .overrideProvider(getRepositoryToken(RouteStop))
+                .useValue(mockRepo)
+                .overrideProvider(getRepositoryToken(User))
+                .useValue(mockRepo)
+                .overrideProvider(UsersService)
+                .useValue({ isPremiumActive: jest.fn(() => false) })
+                .overrideProvider(ConfigService)
+                .useValue(new ConfigService())
+                .compile();
+
+            const resolvedPolicy = moduleRef.get(MediaQuotaPolicy);
+            const resolvedService = moduleRef.get(MediaService);
+
+            expect(resolvedPolicy).toBeInstanceOf(MediaQuotaPolicy);
+            expect(resolvedService).toBeInstanceOf(MediaService);
+            expect(resolvedPolicy.getFreeStopMediaLimits()).toEqual({
+                maxPerStop: 3,
+                maxStopsPerRoute: 20,
+                maxPerRoute: 60,
+            });
+
+            await moduleRef.close();
         });
     });
 });

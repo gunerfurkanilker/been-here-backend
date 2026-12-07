@@ -9,11 +9,17 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import {
     RouteDateMode,
-    RouteDeckSourceMode,
     RoutePlanningMode,
     RouteStatus,
     VerificationType,
 } from '../../common/enums';
+import { resolveAmountToUsd } from '../../common/utils/currency.util';
+import {
+    deduplicateArray,
+    normalizeNullableText,
+} from '../../common/utils/normalization.util';
+import { GeographyService } from '../geography/geography.service';
+import { MediaQuotaPolicy } from '../media/policies/media-quota.policy';
 import { PlacesService } from '../places/places.service';
 import { User } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
@@ -24,6 +30,8 @@ import {
 } from './dto/routes.dto';
 import { RouteDocument } from './entities/route-document.entity';
 import { RouteQuestion } from './entities/route-question.entity';
+import { RouteRequirements } from './entities/route-requirements.entity';
+import { RouteStats } from './entities/route-stats.entity';
 import { RouteStay } from './entities/route-stay.entity';
 import { RouteStop } from './entities/route-stop.entity';
 import { Route } from './entities/route.entity';
@@ -52,6 +60,16 @@ export class RoutesService {
         @Optional()
         @InjectRepository(RouteDocument)
         private readonly documentRepo?: Repository<RouteDocument>,
+        @Optional()
+        @InjectRepository(RouteRequirements)
+        private readonly routeRequirementsRepo?: Repository<RouteRequirements>,
+        @Optional()
+        @InjectRepository(RouteStats)
+        private readonly routeStatsRepo?: Repository<RouteStats>,
+        @Optional()
+        private readonly mediaQuotaPolicy?: MediaQuotaPolicy,
+        @Optional()
+        private readonly geographyService?: GeographyService,
     ) {}
 
     async createDraftRoute(user: User, dto: CreateRouteDto) {
@@ -67,7 +85,7 @@ export class RoutesService {
         let totalMediaCount = 0;
         for (const stop of dto.stops ?? []) {
             const urls = stop.media_urls ?? [];
-            this.quotaPolicy.validateStopMediaViaService(
+            this.mediaQuotaPolicy?.validateStopMediaQuota(
                 user,
                 urls,
                 totalMediaCount,
@@ -102,63 +120,72 @@ export class RoutesService {
             ),
             countries,
             cities: dto.cities ?? [],
-            departure_country_code:
-                this.planningMapper.normalizeDepartureCountryCode(
-                    dto.departure_country_code,
-                ),
-            departure_city: this.planningMapper.normalizeDepartureCity(
-                dto.departure_city,
-            ),
-            accommodation_types: this.planningMapper.deduplicateEnumArray(
-                dto.accommodation_types,
-            ),
-            transport_types: this.planningMapper.deduplicateEnumArray(
-                dto.transport_types,
-            ),
             status: RouteStatus.DRAFT,
             was_published: false,
             date_mode: dateMode,
             planning_mode: dto.planning_mode ?? RoutePlanningMode.DAILY,
-            selected_seasons: dto.selected_seasons ?? [],
-            hemisphere: dto.hemisphere ?? null,
-            source_modes:
-                dto.source_modes && dto.source_modes.length > 0
-                    ? dto.source_modes
-                    : [RouteDeckSourceMode.ORIGINAL_ROUTE],
-            added_country_currencies: dto.added_country_currencies ?? [],
             start_date: startDate,
             end_date: endDate,
             flexible_period: dto.flexible_period ?? null,
             date_range_label: dto.date_range_label ?? null,
-            adults_count: adultsCount,
-            children_count: childrenCount,
-            travelers_count: travelersCount,
             duration_days: this.planningMapper.resolveDurationDays(
                 startDate,
                 endDate,
                 dto.duration_days,
             ),
             featured_media_urls: (dto.featured_media_urls ?? []).slice(0, 5),
-            dismissed_place_ids: [],
-            is_budget_enabled: dto.is_budget_enabled ?? true,
-            currency,
-            estimated_min_budget: minBudget,
-            estimated_min_budget_usd: await this.quotaPolicy.resolveBudgetUsd(
-                minBudget,
-                currency,
-                dto.estimated_min_budget_usd,
-            ),
-            estimated_total_budget: budget,
-            estimated_total_budget_usd: await this.quotaPolicy.resolveBudgetUsd(
-                budget,
-                currency,
-                dto.estimated_total_budget_usd,
-            ),
-            budget_breakdown: dto.budget_breakdown ?? {},
             is_boosted: this.usersService.isPremiumActive(user),
         });
 
         const savedRoute = await this.routeRepo.save(route);
+
+        if (this.routeRequirementsRepo) {
+            const requirementsEntity = this.routeRequirementsRepo.create({
+                route_id: savedRoute.id,
+                departure_country_code: normalizeNullableText(
+                    dto.departure_country_code,
+                    { uppercase: true },
+                ),
+                departure_city: normalizeNullableText(dto.departure_city),
+                accommodation_types: deduplicateArray(dto.accommodation_types),
+                transport_types: deduplicateArray(dto.transport_types),
+                adults_count: adultsCount,
+                children_count: childrenCount,
+                travelers_count: travelersCount,
+                is_budget_enabled: dto.is_budget_enabled ?? true,
+                currency,
+                estimated_min_budget: minBudget,
+                estimated_min_budget_usd: await resolveAmountToUsd(
+                    minBudget,
+                    currency,
+                    {
+                        explicitUsd: dto.estimated_min_budget_usd,
+                        rateProvider: this.geographyService,
+                    },
+                ),
+                estimated_total_budget: budget,
+                estimated_total_budget_usd: await resolveAmountToUsd(
+                    budget,
+                    currency,
+                    {
+                        explicitUsd: dto.estimated_total_budget_usd,
+                        rateProvider: this.geographyService,
+                    },
+                ),
+                budget_breakdown: dto.budget_breakdown ?? {},
+            });
+            await this.routeRequirementsRepo.save(requirementsEntity);
+        }
+
+        if (this.routeStatsRepo) {
+            const statsEntity = this.routeStatsRepo.create({
+                route_id: savedRoute.id,
+                fork_count: 0,
+                swipe_right_count: 0,
+                swipe_left_count: 0,
+            });
+            await this.routeStatsRepo.save(statsEntity);
+        }
 
         const stops: RouteStop[] = [];
         for (let i = 0; i < (dto.stops ?? []).length; i++) {
@@ -235,43 +262,9 @@ export class RoutesService {
                 (route.countries.length === 0 ? null : route.continent);
         }
         if (dto.cities !== undefined) route.cities = dto.cities;
-        if (dto.departure_country_code !== undefined) {
-            route.departure_country_code =
-                this.planningMapper.normalizeDepartureCountryCode(
-                    dto.departure_country_code,
-                );
-        }
-        if (dto.departure_city !== undefined) {
-            route.departure_city = this.planningMapper.normalizeDepartureCity(
-                dto.departure_city,
-            );
-        }
-        if (dto.accommodation_types !== undefined) {
-            route.accommodation_types =
-                this.planningMapper.deduplicateEnumArray(
-                    dto.accommodation_types,
-                );
-        }
-        if (dto.transport_types !== undefined) {
-            route.transport_types = this.planningMapper.deduplicateEnumArray(
-                dto.transport_types,
-            );
-        }
         if (dto.date_mode !== undefined) route.date_mode = dto.date_mode;
         if (dto.planning_mode !== undefined) {
             route.planning_mode = dto.planning_mode;
-        }
-        if (dto.selected_seasons !== undefined) {
-            route.selected_seasons = dto.selected_seasons;
-        }
-        if (dto.hemisphere !== undefined) {
-            route.hemisphere = dto.hemisphere;
-        }
-        if (dto.source_modes !== undefined) {
-            route.source_modes = dto.source_modes;
-        }
-        if (dto.added_country_currencies !== undefined) {
-            route.added_country_currencies = dto.added_country_currencies;
         }
         if (dto.start_date !== undefined) {
             route.start_date = dto.start_date ? new Date(dto.start_date) : null;
@@ -296,23 +289,6 @@ export class RoutesService {
                 route.end_date,
             );
         }
-        if (dto.adults_count !== undefined) {
-            route.adults_count = dto.adults_count;
-        }
-        if (dto.children_count !== undefined) {
-            route.children_count = dto.children_count;
-        }
-        if (dto.travelers_count !== undefined) {
-            route.travelers_count = dto.travelers_count;
-        } else if (
-            dto.adults_count !== undefined ||
-            dto.children_count !== undefined
-        ) {
-            route.travelers_count = Math.max(
-                1,
-                (route.adults_count ?? 1) + (route.children_count ?? 0),
-            );
-        }
         if (dto.duration_days !== undefined) {
             route.duration_days = dto.duration_days;
         } else if (dto.start_date !== undefined || dto.end_date !== undefined) {
@@ -324,45 +300,134 @@ export class RoutesService {
         if (dto.featured_media_urls !== undefined) {
             route.featured_media_urls = dto.featured_media_urls.slice(0, 5);
         }
-        if (dto.is_budget_enabled !== undefined) {
-            route.is_budget_enabled = dto.is_budget_enabled;
-        }
-        if (dto.currency !== undefined) route.currency = dto.currency;
-        if (dto.estimated_min_budget !== undefined) {
-            route.estimated_min_budget = dto.estimated_min_budget;
-        }
-        if (dto.estimated_min_budget_usd !== undefined) {
-            route.estimated_min_budget_usd = dto.estimated_min_budget_usd;
-        } else if (
-            dto.estimated_min_budget !== undefined ||
-            dto.currency !== undefined
-        ) {
-            route.estimated_min_budget_usd =
-                await this.quotaPolicy.resolveBudgetUsd(
-                    route.estimated_min_budget ?? null,
-                    route.currency,
-                );
-        }
-        if (dto.estimated_total_budget !== undefined) {
-            route.estimated_total_budget = dto.estimated_total_budget;
-        }
-        if (dto.estimated_total_budget_usd !== undefined) {
-            route.estimated_total_budget_usd = dto.estimated_total_budget_usd;
-        } else if (
-            dto.estimated_total_budget !== undefined ||
-            dto.currency !== undefined
-        ) {
-            route.estimated_total_budget_usd =
-                await this.quotaPolicy.resolveBudgetUsd(
-                    route.estimated_total_budget,
-                    route.currency,
-                );
-        }
-        if (dto.budget_breakdown !== undefined) {
-            route.budget_breakdown = dto.budget_breakdown;
-        }
 
         await this.routeRepo.save(route);
+
+        const hasRequirementUpdate =
+            dto.departure_country_code !== undefined ||
+            dto.departure_city !== undefined ||
+            dto.accommodation_types !== undefined ||
+            dto.transport_types !== undefined ||
+            dto.adults_count !== undefined ||
+            dto.children_count !== undefined ||
+            dto.travelers_count !== undefined ||
+            dto.is_budget_enabled !== undefined ||
+            dto.currency !== undefined ||
+            dto.estimated_min_budget !== undefined ||
+            dto.estimated_min_budget_usd !== undefined ||
+            dto.estimated_total_budget !== undefined ||
+            dto.estimated_total_budget_usd !== undefined ||
+            dto.budget_breakdown !== undefined;
+
+        if (hasRequirementUpdate && this.routeRequirementsRepo) {
+            const existingRequirements =
+                await this.routeRequirementsRepo.findOne({
+                    where: { route_id: route.id },
+                });
+            const reqEntity =
+                existingRequirements ??
+                this.routeRequirementsRepo.create({
+                    route_id: route.id,
+                    departure_country_code: null,
+                    departure_city: null,
+                    adults_count: 1,
+                    children_count: 0,
+                    travelers_count: 1,
+                    accommodation_types: [],
+                    transport_types: [],
+                    is_budget_enabled: true,
+                    currency: 'TRY',
+                    estimated_min_budget: null,
+                    estimated_min_budget_usd: null,
+                    estimated_total_budget: null,
+                    estimated_total_budget_usd: null,
+                    budget_breakdown: {},
+                });
+
+            if (dto.departure_country_code !== undefined) {
+                reqEntity.departure_country_code = normalizeNullableText(
+                    dto.departure_country_code,
+                    { uppercase: true },
+                );
+            }
+            if (dto.departure_city !== undefined) {
+                reqEntity.departure_city = normalizeNullableText(
+                    dto.departure_city,
+                );
+            }
+            if (dto.accommodation_types !== undefined) {
+                reqEntity.accommodation_types = deduplicateArray(
+                    dto.accommodation_types,
+                );
+            }
+            if (dto.transport_types !== undefined) {
+                reqEntity.transport_types = deduplicateArray(
+                    dto.transport_types,
+                );
+            }
+            if (dto.adults_count !== undefined) {
+                reqEntity.adults_count = dto.adults_count;
+            }
+            if (dto.children_count !== undefined) {
+                reqEntity.children_count = dto.children_count;
+            }
+            if (dto.travelers_count !== undefined) {
+                reqEntity.travelers_count = dto.travelers_count;
+            } else if (
+                dto.adults_count !== undefined ||
+                dto.children_count !== undefined
+            ) {
+                reqEntity.travelers_count = Math.max(
+                    1,
+                    (reqEntity.adults_count ?? 1) +
+                        (reqEntity.children_count ?? 0),
+                );
+            }
+            if (dto.is_budget_enabled !== undefined) {
+                reqEntity.is_budget_enabled = dto.is_budget_enabled;
+            }
+            if (dto.currency !== undefined) {
+                reqEntity.currency = dto.currency;
+            }
+            if (dto.estimated_min_budget !== undefined) {
+                reqEntity.estimated_min_budget = dto.estimated_min_budget;
+            }
+            if (dto.estimated_min_budget_usd !== undefined) {
+                reqEntity.estimated_min_budget_usd =
+                    dto.estimated_min_budget_usd;
+            } else if (
+                dto.estimated_min_budget !== undefined ||
+                dto.currency !== undefined
+            ) {
+                reqEntity.estimated_min_budget_usd = await resolveAmountToUsd(
+                    reqEntity.estimated_min_budget ?? null,
+                    reqEntity.currency,
+                    { rateProvider: this.geographyService },
+                );
+            }
+            if (dto.estimated_total_budget !== undefined) {
+                reqEntity.estimated_total_budget = dto.estimated_total_budget;
+            }
+            if (dto.estimated_total_budget_usd !== undefined) {
+                reqEntity.estimated_total_budget_usd =
+                    dto.estimated_total_budget_usd;
+            } else if (
+                dto.estimated_total_budget !== undefined ||
+                dto.currency !== undefined
+            ) {
+                reqEntity.estimated_total_budget_usd = await resolveAmountToUsd(
+                    reqEntity.estimated_total_budget,
+                    reqEntity.currency,
+                    { rateProvider: this.geographyService },
+                );
+            }
+            if (dto.budget_breakdown !== undefined) {
+                reqEntity.budget_breakdown = dto.budget_breakdown;
+            }
+
+            await this.routeRequirementsRepo.save(reqEntity);
+        }
+
         return this.enrichmentService.getRouteDetails(route.id, user);
     }
 
@@ -386,6 +451,12 @@ export class RoutesService {
         if (this.documentRepo) {
             await this.documentRepo.delete({ route_id: routeId });
         }
+        if (this.routeRequirementsRepo) {
+            await this.routeRequirementsRepo.delete({ route_id: routeId });
+        }
+        if (this.routeStatsRepo) {
+            await this.routeStatsRepo.delete({ route_id: routeId });
+        }
         await this.routeRepo.delete({ id: routeId });
 
         return {
@@ -408,9 +479,23 @@ export class RoutesService {
             order: { created_at: 'DESC' },
         });
 
-        return this.planningMapper.applyRouteLocationAndDateFilters(
-            routes,
-            filter,
+        const filteredRoutes =
+            this.planningMapper.applyRouteLocationAndDateFilters(
+                routes,
+                filter,
+            );
+        const routeIds = filteredRoutes.map((r) => r.id);
+        const [reqMap, statsMap] = await Promise.all([
+            this.enrichmentService.loadRequirementsMap(routeIds),
+            this.enrichmentService.loadStatsMap(routeIds),
+        ]);
+
+        return filteredRoutes.map((r) =>
+            this.enrichmentService.mergeRouteWithRelations(
+                r,
+                reqMap.get(r.id) ?? null,
+                statsMap.get(r.id) ?? null,
+            ),
         );
     }
 
@@ -444,10 +529,22 @@ export class RoutesService {
                 memoryRoutes,
                 filter,
             );
+        const routeIds = filteredItems.map((r) => r.id);
+        const [reqMap, statsMap] = await Promise.all([
+            this.enrichmentService.loadRequirementsMap(routeIds),
+            this.enrichmentService.loadStatsMap(routeIds),
+        ]);
+        const mergedItems = filteredItems.map((r) =>
+            this.enrichmentService.mergeRouteWithRelations(
+                r,
+                reqMap.get(r.id) ?? null,
+                statsMap.get(r.id) ?? null,
+            ),
+        );
 
         return {
-            items: filteredItems,
-            count: filteredItems.length,
+            items: mergedItems,
+            count: mergedItems.length,
             quota: {
                 is_premium: isPremium,
                 max_private_memories: maxPrivateMemories,

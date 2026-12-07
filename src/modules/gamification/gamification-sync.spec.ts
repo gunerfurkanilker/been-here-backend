@@ -7,12 +7,15 @@ import {
     GlobalRank,
     VerificationType,
 } from '../../common/enums';
+import { RouteStats } from '../routes/entities/route-stats.entity';
 import { User } from '../users/entities/user.entity';
+import { calculateForkRewardPoints } from './calculators/fork-reward.calculator';
 import { GamificationService } from './gamification.service';
 
 function createQueryBuilderMock(rawRows: unknown[]) {
     return {
         innerJoin: jest.fn().mockReturnThis(),
+        leftJoin: jest.fn().mockReturnThis(),
         select: jest.fn().mockReturnThis(),
         addSelect: jest.fn().mockReturnThis(),
         where: jest.fn().mockReturnThis(),
@@ -561,6 +564,11 @@ describe('GamificationService — Mobile Sync (Geography Tree, Leaderboard Schem
                 period: 'MONTHLY',
                 continent: 'EUROPE',
             });
+            expect(monthlyStopQb.leftJoin).toHaveBeenCalledWith(
+                RouteStats,
+                'rs_stats',
+                'rs_stats.route_id = r.id',
+            );
             expect(monthlyRes.ranking_mode).toBe('REGIONAL_POINTS');
             expect(monthlyRes.items).toHaveLength(1);
             expect(Object.keys(monthlyRes.items[0]).sort()).toEqual(
@@ -621,5 +629,101 @@ describe('GamificationService — Mobile Sync (Geography Tree, Leaderboard Schem
                 published_routes_count: 0,
             });
         });
+    });
+
+    describe('recalculateUserTrustScore', () => {
+        it('reads swipe and fork counts from RouteStats via leftJoin', async () => {
+            const qb = {
+                leftJoin: jest.fn().mockReturnThis(),
+                select: jest.fn().mockReturnThis(),
+                addSelect: jest.fn().mockReturnThis(),
+                where: jest.fn().mockReturnThis(),
+                getRawOne: jest.fn().mockResolvedValue({
+                    rightCount: '8',
+                    leftCount: '2',
+                    forkCount: '3',
+                }),
+            };
+            const userUpdateMock = jest.fn().mockResolvedValue({ affected: 1 });
+
+            const service = new GamificationService(
+                { update: userUpdateMock } as never,
+                {} as never,
+                { createQueryBuilder: jest.fn().mockReturnValue(qb) } as never,
+                {} as never,
+            );
+
+            const score = await service.recalculateUserTrustScore('u-trust-1');
+
+            expect(qb.leftJoin).toHaveBeenCalledWith(
+                RouteStats,
+                'stats',
+                'stats.route_id = route.id',
+            );
+            expect(qb.select).toHaveBeenCalledWith(
+                'COALESCE(SUM(stats.swipe_right_count), 0)',
+                'rightCount',
+            );
+            expect(qb.addSelect).toHaveBeenCalledWith(
+                'COALESCE(SUM(stats.swipe_left_count), 0)',
+                'leftCount',
+            );
+            expect(qb.addSelect).toHaveBeenCalledWith(
+                'COALESCE(SUM(stats.fork_count), 0)',
+                'forkCount',
+            );
+            expect(score).toBe(94);
+            expect(userUpdateMock).toHaveBeenCalledWith(
+                { id: 'u-trust-1' },
+                { trust_score: 94 },
+            );
+        });
+    });
+});
+
+describe('calculateForkRewardPoints', () => {
+    it('returns 0 for 0 or negative stop counts', () => {
+        expect(calculateForkRewardPoints(0)).toBe(0);
+        expect(calculateForkRewardPoints(-1)).toBe(0);
+        expect(calculateForkRewardPoints(-10)).toBe(0);
+    });
+
+    it('returns tier1 default (5) for 1..3 forked stops', () => {
+        expect(calculateForkRewardPoints(1)).toBe(5);
+        expect(calculateForkRewardPoints(2)).toBe(5);
+        expect(calculateForkRewardPoints(3)).toBe(5);
+    });
+
+    it('returns tier2 default (15) for 4..6 forked stops', () => {
+        expect(calculateForkRewardPoints(4)).toBe(15);
+        expect(calculateForkRewardPoints(5)).toBe(15);
+        expect(calculateForkRewardPoints(6)).toBe(15);
+    });
+
+    it('returns tier3 default (25) for 7..9 forked stops', () => {
+        expect(calculateForkRewardPoints(7)).toBe(25);
+        expect(calculateForkRewardPoints(8)).toBe(25);
+        expect(calculateForkRewardPoints(9)).toBe(25);
+    });
+
+    it('adds +2 per extra stop beyond 9 for 10 and 11 forked stops', () => {
+        expect(calculateForkRewardPoints(10)).toBe(27);
+        expect(calculateForkRewardPoints(11)).toBe(29);
+    });
+
+    it('supports custom tier overrides', () => {
+        const customTiers = {
+            tier1Points: 10,
+            tier2Points: 20,
+            tier3Points: 35,
+            bonusPerExtraStop: 5,
+        };
+        expect(calculateForkRewardPoints(0, customTiers)).toBe(0);
+        expect(calculateForkRewardPoints(2, customTiers)).toBe(10);
+        expect(calculateForkRewardPoints(5, customTiers)).toBe(20);
+        expect(calculateForkRewardPoints(8, customTiers)).toBe(35);
+        expect(calculateForkRewardPoints(11, customTiers)).toBe(45);
+
+        expect(calculateForkRewardPoints(10, { tier3Points: 30 })).toBe(32);
     });
 });

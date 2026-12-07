@@ -22,6 +22,7 @@ import {
     GlobalRank,
     SubscriptionTier,
 } from '../../common/enums';
+import { normalizeNullableText } from '../../common/utils/normalization.util';
 
 export interface AuthUserPayload {
     firebase_uid: string;
@@ -141,14 +142,16 @@ export class UsersService {
             user.social_links = dto.social_links;
         }
         if (dto.bio !== undefined) {
-            user.bio = dto.bio?.trim() || null;
+            user.bio = normalizeNullableText(dto.bio);
         }
         if (dto.home_city !== undefined) {
-            user.home_city = dto.home_city?.trim() || null;
+            user.home_city = normalizeNullableText(dto.home_city);
         }
         if (dto.home_country_code !== undefined) {
-            user.home_country_code =
-                dto.home_country_code?.trim().toUpperCase() || null;
+            user.home_country_code = normalizeNullableText(
+                dto.home_country_code,
+                { uppercase: true },
+            );
         }
         if (
             dto.preferred_currency !== undefined &&

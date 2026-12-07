@@ -73,12 +73,52 @@ export class DatabaseInitService implements OnModuleInit {
                 'CREATE INDEX IF NOT EXISTS "IDX_GEO_DISTRICT_DEFAULT_NAME_TRGM" ON "geo_districts" USING GIN (normalize_search_text("default_name") gin_trgm_ops);',
             );
 
+            // 5. Split tablolar (route_requirements, route_stats) için eksik satırların idempotent backfill işlemi
+            await this.ensureRouteChildRowsBackfill();
+
             this.logger.log(
                 'PostGIS, pg_trgm, unaccent extensions and GIN/Trigram indexes verified.',
             );
         } catch (error) {
             this.logger.warn(
                 `Could not verify database extensions/indexes on startup: ${
+                    error instanceof Error ? error.message : String(error)
+                }`,
+            );
+        }
+    }
+
+    private async ensureRouteChildRowsBackfill(): Promise<void> {
+        try {
+            const tablesResult: Array<{ table_name: string }> = await this
+                .dataSource.query(`
+                    SELECT table_name
+                    FROM information_schema.tables
+                    WHERE table_schema = current_schema()
+                      AND table_name IN ('routes', 'route_requirements', 'route_stats');
+                `);
+
+            const existingTables = new Set(
+                tablesResult.map((row) => row.table_name),
+            );
+            if (!existingTables.has('routes')) {
+                return;
+            }
+
+            if (existingTables.has('route_requirements')) {
+                await this.dataSource.query(
+                    'INSERT INTO "route_requirements" ("route_id") SELECT "id" FROM "routes" ON CONFLICT ("route_id") DO NOTHING;',
+                );
+            }
+
+            if (existingTables.has('route_stats')) {
+                await this.dataSource.query(
+                    'INSERT INTO "route_stats" ("route_id") SELECT "id" FROM "routes" ON CONFLICT ("route_id") DO NOTHING;',
+                );
+            }
+        } catch (error) {
+            this.logger.warn(
+                `Route child tables backfill skipped: ${
                     error instanceof Error ? error.message : String(error)
                 }`,
             );

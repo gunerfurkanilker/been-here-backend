@@ -17,13 +17,10 @@ import { DataSource } from 'typeorm';
 import {
     GLOBAL_RANK_LABELS,
     GlobalRank,
-    Hemisphere,
     PlaceStatus,
     RouteAccommodationType,
     RouteDateMode,
-    RouteDeckSourceMode,
     RoutePlanningMode,
-    RouteSeason,
     RouteStatus,
     RouteTransportType,
     STAY_TYPE_LABELS_TR,
@@ -43,9 +40,14 @@ import {
     HARD_EXCLUDED_PRIMARY_GOOGLE_TYPES_ARRAY,
     HIGH_VALUE_LANDMARK_TYPES_ARRAY,
 } from '../../common/constants/place-types.constants';
+import {
+    convertAmountToUsd,
+    resolveAmountToUsd,
+} from '../../common/utils/currency.util';
 import { GeographyService } from '../geography/geography.service';
 import { GamificationService } from '../gamification/gamification.service';
 import { MediaService } from '../media/media.service';
+import { MediaQuotaPolicy } from '../media/policies/media-quota.policy';
 import { PLACE_REFRESH_QUEUE } from '../places/constants/places.constants';
 import { PlaceListItem } from '../places/entities/place-list-item.entity';
 import { PlaceList } from '../places/entities/place-list.entity';
@@ -69,6 +71,8 @@ import {
 } from './dto/routes.dto';
 import { RouteDocument } from './entities/route-document.entity';
 import { RouteQuestion } from './entities/route-question.entity';
+import { RouteRequirements } from './entities/route-requirements.entity';
+import { RouteStats } from './entities/route-stats.entity';
 import { RouteStay } from './entities/route-stay.entity';
 import { RouteStop } from './entities/route-stop.entity';
 import { Route } from './entities/route.entity';
@@ -122,6 +126,8 @@ function createRoutesServiceHarness(options?: {
     users?: User[];
     qbRoutes?: Route[];
     qbRoutesTotalCount?: number;
+    routeRequirements?: RouteRequirements[];
+    routeStats?: RouteStats[];
     qbPlaces?: unknown[];
     qbUserRows?: unknown[];
     qbStopRows?: unknown[];
@@ -220,6 +226,107 @@ function createRoutesServiceHarness(options?: {
         delete: options?.stayDelete ?? jest.fn().mockResolvedValue(undefined),
     };
 
+    const routeRequirementsStore = new Map<string, RouteRequirements>(
+        (options?.routeRequirements ?? []).map((r) => [r.route_id, { ...r }]),
+    );
+    const routeStatsStore = new Map<string, RouteStats>(
+        (options?.routeStats ?? []).map((s) => [s.route_id, { ...s }]),
+    );
+
+    const routeRequirementsRepoMock = {
+        create: jest.fn(
+            (data: Partial<RouteRequirements>) =>
+                ({ ...data }) as RouteRequirements,
+        ),
+        save: jest.fn((entity: RouteRequirements) => {
+            const saved = { ...entity };
+            routeRequirementsStore.set(saved.route_id, saved);
+            return Promise.resolve(saved);
+        }),
+        findOne: jest.fn((opts: { where: { route_id: string } }) =>
+            Promise.resolve(
+                routeRequirementsStore.get(opts.where.route_id) ?? null,
+            ),
+        ),
+        find: jest.fn((opts?: { where?: { route_id?: unknown } }) => {
+            const cond = opts?.where?.route_id;
+            if (typeof cond === 'string') {
+                const item = routeRequirementsStore.get(cond);
+                return Promise.resolve(item ? [item] : []);
+            }
+            const ids =
+                cond &&
+                typeof cond === 'object' &&
+                'value' in cond &&
+                Array.isArray(cond.value)
+                    ? (cond as { value: string[] }).value
+                    : Array.from(routeRequirementsStore.keys());
+            return Promise.resolve(
+                ids
+                    .map((id) => routeRequirementsStore.get(id))
+                    .filter((v): v is RouteRequirements => Boolean(v)),
+            );
+        }),
+        delete: jest.fn((criteria: { route_id: string }) => {
+            routeRequirementsStore.delete(criteria.route_id);
+            return Promise.resolve(undefined);
+        }),
+    };
+
+    const routeStatsRepoMock = {
+        create: jest.fn(
+            (data: Partial<RouteStats>) => ({ ...data }) as RouteStats,
+        ),
+        save: jest.fn((entity: RouteStats) => {
+            const saved = { ...entity };
+            routeStatsStore.set(saved.route_id, saved);
+            return Promise.resolve(saved);
+        }),
+        findOne: jest.fn((opts: { where: { route_id: string } }) =>
+            Promise.resolve(routeStatsStore.get(opts.where.route_id) ?? null),
+        ),
+        find: jest.fn((opts?: { where?: { route_id?: unknown } }) => {
+            const cond = opts?.where?.route_id;
+            if (typeof cond === 'string') {
+                const item = routeStatsStore.get(cond);
+                return Promise.resolve(item ? [item] : []);
+            }
+            const ids =
+                cond &&
+                typeof cond === 'object' &&
+                'value' in cond &&
+                Array.isArray(cond.value)
+                    ? (cond as { value: string[] }).value
+                    : Array.from(routeStatsStore.keys());
+            return Promise.resolve(
+                ids
+                    .map((id) => routeStatsStore.get(id))
+                    .filter((v): v is RouteStats => Boolean(v)),
+            );
+        }),
+        increment: jest.fn(
+            (
+                criteria: { route_id: string },
+                field: 'fork_count' | 'swipe_right_count' | 'swipe_left_count',
+                amount: number,
+            ) => {
+                const existing = routeStatsStore.get(criteria.route_id) ?? {
+                    route_id: criteria.route_id,
+                    fork_count: 0,
+                    swipe_right_count: 0,
+                    swipe_left_count: 0,
+                };
+                existing[field] = Number(existing[field] ?? 0) + amount;
+                routeStatsStore.set(criteria.route_id, existing);
+                return Promise.resolve(undefined);
+            },
+        ),
+        delete: jest.fn((criteria: { route_id: string }) => {
+            routeStatsStore.delete(criteria.route_id);
+            return Promise.resolve(undefined);
+        }),
+    };
+
     const placeRepoMock = {
         find: options?.placeFind ?? jest.fn().mockResolvedValue([]),
         createQueryBuilder: jest.fn().mockReturnValue(placeQbMock),
@@ -273,10 +380,15 @@ function createRoutesServiceHarness(options?: {
 
     const mediaServiceMock = options?.mediaService
         ? {
-              validateStopMediaQuota:
-                  options.mediaService.validateStopMediaQuota ?? jest.fn(),
               createPresignedDownloadUrl:
                   options.mediaService.createPresignedDownloadUrl,
+          }
+        : undefined;
+
+    const mediaQuotaPolicyMock = options?.mediaService
+        ? {
+              validateStopMediaQuota:
+                  options.mediaService.validateStopMediaQuota ?? jest.fn(),
           }
         : undefined;
 
@@ -321,8 +433,6 @@ function createRoutesServiceHarness(options?: {
         routeRepoMock as never,
         usersService,
         configService,
-        mediaServiceMock as never,
-        options?.geographyService as never,
     );
     const enrichmentService = new RouteEnrichmentService(
         routeRepoMock as never,
@@ -335,6 +445,8 @@ function createRoutesServiceHarness(options?: {
         documentRepoMock as never,
         mediaServiceMock as never,
         placeEnrichmentMapperMock as never,
+        routeRequirementsRepoMock as never,
+        routeStatsRepoMock as never,
     );
     const discoveryDeckService = new RouteDiscoveryDeckService(
         routeRepoMock as never,
@@ -346,6 +458,7 @@ function createRoutesServiceHarness(options?: {
         enrichmentService,
         resolvedUserRepo,
         placeAutoSeedServiceMock as never,
+        routeStatsRepoMock as never,
     );
     const stopsService = new RouteStopsService(
         routeRepoMock as never,
@@ -356,6 +469,8 @@ function createRoutesServiceHarness(options?: {
         planningMapper,
         quotaPolicy,
         enrichmentService,
+        routeRequirementsRepoMock as never,
+        mediaQuotaPolicyMock as never,
     );
     const lifecycleService = new RouteLifecycleService(
         routeRepoMock as never,
@@ -368,6 +483,9 @@ function createRoutesServiceHarness(options?: {
         planningMapper,
         quotaPolicy,
         enrichmentService,
+        routeRequirementsRepoMock as never,
+        routeStatsRepoMock as never,
+        options?.geographyService as never,
     );
     const documentsService = new RouteDocumentsService(
         routeRepoMock as never,
@@ -387,6 +505,8 @@ function createRoutesServiceHarness(options?: {
         gamificationServiceMock as never,
         planningMapper,
         enrichmentService,
+        routeRequirementsRepoMock as never,
+        routeStatsRepoMock as never,
     );
     const service = new RoutesService(
         routeRepoMock as never,
@@ -400,6 +520,10 @@ function createRoutesServiceHarness(options?: {
         enrichmentService,
         questionRepoMock as never,
         documentRepoMock as never,
+        routeRequirementsRepoMock as never,
+        routeStatsRepoMock as never,
+        mediaQuotaPolicyMock as never,
+        options?.geographyService as never,
     );
 
     return {
@@ -414,6 +538,10 @@ function createRoutesServiceHarness(options?: {
         qaService,
         locationSyncService,
         routeRepoMock,
+        routeRequirementsRepoMock,
+        routeStatsRepoMock,
+        routeRequirementsStore,
+        routeStatsStore,
         stopRepoMock,
         stayRepoMock,
         placeRepoMock,
@@ -704,23 +832,24 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
             let storedRoute: Route | null = null;
             const storedStays: Record<string, unknown>[] = [];
 
-            const { service } = createRoutesServiceHarness({
-                users: [user],
-                routeSave: jest.fn((r: Route) => {
-                    storedRoute = {
-                        ...r,
-                        id: 'route-created-1',
-                        created_at: new Date('2026-08-01T10:00:00Z'),
-                    };
-                    return Promise.resolve(storedRoute);
-                }),
-                routeFindOne: jest.fn(() => Promise.resolve(storedRoute)),
-                staySave: jest.fn((st: Record<string, unknown>) => {
-                    storedStays.push(st);
-                    return Promise.resolve(st);
-                }),
-                stayFind: jest.fn(() => Promise.resolve(storedStays)),
-            });
+            const { service, routeRequirementsStore, routeStatsStore } =
+                createRoutesServiceHarness({
+                    users: [user],
+                    routeSave: jest.fn((r: Route) => {
+                        storedRoute = {
+                            ...r,
+                            id: 'route-created-1',
+                            created_at: new Date('2026-08-01T10:00:00Z'),
+                        };
+                        return Promise.resolve(storedRoute);
+                    }),
+                    routeFindOne: jest.fn(() => Promise.resolve(storedRoute)),
+                    staySave: jest.fn((st: Record<string, unknown>) => {
+                        storedStays.push(st);
+                        return Promise.resolve(st);
+                    }),
+                    stayFind: jest.fn(() => Promise.resolve(storedStays)),
+                });
 
             const details = await service.createDraftRoute(user, {
                 title: 'İtalya & Fransa Turu',
@@ -748,9 +877,16 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
             expect(storedRoute!.date_mode).toBe(RouteDateMode.FLEXIBLE);
             expect(storedRoute!.flexible_period).toBe('İlkbahar / Sonbahar');
             expect(storedRoute!.date_range_label).toBe('Esnek 7 Günlük Plan');
-            expect(storedRoute!.is_budget_enabled).toBe(true);
-            expect(storedRoute!.estimated_min_budget).toBe(1000);
-            expect(storedRoute!.estimated_min_budget_usd).toBe(1086.96);
+            const storedReq = routeRequirementsStore.get(storedRoute!.id);
+            expect(storedReq?.is_budget_enabled).toBe(true);
+            expect(storedReq?.estimated_min_budget).toBe(1000);
+            expect(storedReq?.estimated_min_budget_usd).toBe(1086.96);
+            expect(routeStatsStore.get(storedRoute!.id)).toEqual({
+                route_id: storedRoute!.id,
+                fork_count: 0,
+                swipe_right_count: 0,
+                swipe_left_count: 0,
+            });
 
             expect(details.continent).toBe('EUROPE');
             expect(details.country_names).toEqual(['İtalya', 'Fransa']);
@@ -1400,7 +1536,7 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
                 whereCalls.some(
                     (c) =>
                         c.sql.includes(
-                            'route.estimated_total_budget_usd >= :minBudgetUsd',
+                            'route_req.estimated_total_budget_usd >= :minBudgetUsd',
                         ) && c.params?.minBudgetUsd === 250,
                 ),
             ).toBe(true);
@@ -1408,7 +1544,7 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
                 whereCalls.some(
                     (c) =>
                         c.sql.includes(
-                            'route.estimated_total_budget_usd <= :maxBudgetUsd',
+                            'route_req.estimated_total_budget_usd <= :maxBudgetUsd',
                         ) && c.params?.maxBudgetUsd === 1200,
                 ),
             ).toBe(true);
@@ -1437,6 +1573,27 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
             expect(lastPage.limit).toBe(10);
             expect(lastPage.has_more).toBe(false);
             expect(lastPage.next_offset).toBeNull();
+        });
+
+        it('selects joined route_stats sort columns in ROUTES mode to prevent TypeORM distinctAlias pagination errors', async () => {
+            const { discoveryDeckService, routeQbMock } =
+                createRoutesServiceHarness({
+                    qbRoutes: [],
+                    qbRoutesTotalCount: 0,
+                });
+
+            await discoveryDeckService.getDiscoveryDeck({
+                mode: 'ROUTES',
+                offset: 0,
+                limit: 10,
+            });
+
+            expect(routeQbMock.addSelect).toHaveBeenCalledWith([
+                'route_stats.fork_count',
+                'route_stats.swipe_right_count',
+            ]);
+            expect(routeQbMock.skip).toHaveBeenCalledWith(0);
+            expect(routeQbMock.take).toHaveBeenCalledWith(10);
         });
     });
 
@@ -1479,6 +1636,25 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
             const { enrichmentService } = createRoutesServiceHarness({
                 users: [owner, asker],
                 routeFindOne: jest.fn().mockResolvedValue(route),
+                routeRequirements: [
+                    {
+                        route_id: route.id,
+                        departure_country_code: null,
+                        departure_city: null,
+                        adults_count: 1,
+                        children_count: 0,
+                        travelers_count: 1,
+                        accommodation_types: [],
+                        transport_types: [],
+                        is_budget_enabled: true,
+                        currency: 'EUR',
+                        estimated_min_budget: null,
+                        estimated_min_budget_usd: null,
+                        estimated_total_budget: null,
+                        estimated_total_budget_usd: null,
+                        budget_breakdown: {},
+                    },
+                ],
                 stopFind: jest.fn().mockResolvedValue([
                     {
                         id: 'stop-1',
@@ -1647,22 +1823,47 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
                 if (code === 'GBP') return Promise.resolve(0.8);
                 return Promise.resolve(null);
             });
+            const geoServiceMock = { getRatePerUsd };
 
-            const { quotaPolicy: quotaWithGeo } = createRoutesServiceHarness({
-                geographyService: { getRatePerUsd },
-            });
-
-            // Explicit USD bypasses conversion
-            expect(await quotaWithGeo.resolveBudgetUsd(10000, 'THB', 333)).toBe(
+            // Pure synchronous convertAmountToUsd coverage
+            expect(convertAmountToUsd(10000, 'THB', { explicitUsd: 333 })).toBe(
                 333,
             );
-            expect(await quotaWithGeo.resolveBudgetUsd(null, 'THB')).toBeNull();
+            expect(convertAmountToUsd(null, 'THB')).toBeNull();
+            expect(convertAmountToUsd(3500, 'THB', { ratePerUsd: 35.0 })).toBe(
+                100,
+            );
+            expect(convertAmountToUsd(800, 'GBP', { ratePerUsd: 0.8 })).toBe(
+                1000,
+            );
+            expect(convertAmountToUsd(250, 'USD')).toBe(250);
+
+            // Explicit USD bypasses conversion
+            expect(
+                await resolveAmountToUsd(10000, 'THB', {
+                    explicitUsd: 333,
+                    rateProvider: geoServiceMock,
+                }),
+            ).toBe(333);
+            expect(
+                await resolveAmountToUsd(null, 'THB', {
+                    rateProvider: geoServiceMock,
+                }),
+            ).toBeNull();
 
             // Uses GeographyService DB rate when available
-            expect(await quotaWithGeo.resolveBudgetUsd(3500, 'THB')).toBe(100);
+            expect(
+                await resolveAmountToUsd(3500, 'THB', {
+                    rateProvider: geoServiceMock,
+                }),
+            ).toBe(100);
             expect(getRatePerUsd).toHaveBeenCalledWith('THB');
 
-            expect(await quotaWithGeo.resolveBudgetUsd(800, 'GBP')).toBe(1000);
+            expect(
+                await resolveAmountToUsd(800, 'GBP', {
+                    rateProvider: geoServiceMock,
+                }),
+            ).toBe(1000);
             expect(getRatePerUsd).toHaveBeenCalledWith('GBP');
 
             // Falls back to BASELINE_USD_EXCHANGE_RATES when GeographyService returns null
@@ -1671,27 +1872,23 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
                     2,
                 ),
             );
-            expect(await quotaWithGeo.resolveBudgetUsd(15400, 'JPY')).toBe(
-                expectedJpy,
-            );
+            expect(
+                await resolveAmountToUsd(15400, 'JPY', {
+                    rateProvider: geoServiceMock,
+                }),
+            ).toBe(expectedJpy);
 
             // Works without GeographyService injected (unit test baseline fallback)
-            const { quotaPolicy: quotaWithoutGeo } =
-                createRoutesServiceHarness();
             const expectedThbBaseline = Number(
                 (3480 / BASELINE_USD_EXCHANGE_RATES.THB.rate_per_usd).toFixed(
                     2,
                 ),
             );
-            expect(await quotaWithoutGeo.resolveBudgetUsd(3480, 'THB')).toBe(
+            expect(await resolveAmountToUsd(3480, 'THB')).toBe(
                 expectedThbBaseline,
             );
-            expect(await quotaWithoutGeo.resolveBudgetUsd(3450, 'TRY')).toBe(
-                100,
-            );
-            expect(await quotaWithoutGeo.resolveBudgetUsd(250, 'USD')).toBe(
-                250,
-            );
+            expect(await resolveAmountToUsd(3450, 'TRY')).toBe(100);
+            expect(await resolveAmountToUsd(250, 'USD')).toBe(250);
         });
 
         it('creates and updates routes in THB and GBP with accurate USD totals and resolves local_currency_symbol (฿, £, ¥, د.إ)', async () => {
@@ -1756,9 +1953,6 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
                             status: RouteStatus.PUBLISHED,
                             countries: ['JP'],
                             cities: ['Tokyo'],
-                            currency: 'JPY',
-                            estimated_total_budget: 154000,
-                            estimated_total_budget_usd: 1000,
                             created_at: new Date('2026-08-01T10:00:00Z'),
                         } as unknown as Route,
                         {
@@ -1768,11 +1962,44 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
                             status: RouteStatus.PUBLISHED,
                             countries: ['AE'],
                             cities: ['Dubai'],
-                            currency: 'AED',
-                            estimated_total_budget: 3672.5,
-                            estimated_total_budget_usd: 1000,
                             created_at: new Date('2026-08-01T10:00:00Z'),
                         } as unknown as Route,
+                    ],
+                    routeRequirements: [
+                        {
+                            route_id: 'r-jpy',
+                            departure_country_code: null,
+                            departure_city: null,
+                            adults_count: 1,
+                            children_count: 0,
+                            travelers_count: 1,
+                            accommodation_types: [],
+                            transport_types: [],
+                            is_budget_enabled: true,
+                            currency: 'JPY',
+                            estimated_min_budget: null,
+                            estimated_min_budget_usd: null,
+                            estimated_total_budget: 154000,
+                            estimated_total_budget_usd: 1000,
+                            budget_breakdown: {},
+                        },
+                        {
+                            route_id: 'r-aed',
+                            departure_country_code: null,
+                            departure_city: null,
+                            adults_count: 1,
+                            children_count: 0,
+                            travelers_count: 1,
+                            accommodation_types: [],
+                            transport_types: [],
+                            is_budget_enabled: true,
+                            currency: 'AED',
+                            estimated_min_budget: null,
+                            estimated_min_budget_usd: null,
+                            estimated_total_budget: 3672.5,
+                            estimated_total_budget_usd: 1000,
+                            budget_breakdown: {},
+                        },
                     ],
                 });
 
@@ -2385,17 +2612,10 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
             subscription_expires_at: null,
         } as User;
 
-        it('validates new planning metadata DTOs and allows day_number: null in CreateRouteStopInputDto / UpdateRouteStopDto', async () => {
+        it('validates planning_mode DTO and allows day_number: null in CreateRouteStopInputDto / UpdateRouteStopDto', async () => {
             const createDto = plainToInstance(CreateRouteDto, {
                 title: 'Avustralya Yaz Rotası',
                 planning_mode: RoutePlanningMode.FLEXIBLE,
-                selected_seasons: [RouteSeason.SUMMER, RouteSeason.AUTUMN],
-                hemisphere: Hemisphere.SOUTHERN,
-                source_modes: [
-                    RouteDeckSourceMode.ORIGINAL_ROUTE,
-                    RouteDeckSourceMode.TRAVELER_ROUTES,
-                ],
-                added_country_currencies: ['AUD', 'NZD'],
             });
             expect(await validate(createDto)).toHaveLength(0);
 
@@ -2442,7 +2662,7 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
             expect(await validate(validSyncDto)).toHaveLength(0);
         });
 
-        it('persists planning_mode, selected_seasons, hemisphere, source_modes, and added_country_currencies in createDraftRoute and updateRoute', async () => {
+        it('persists planning_mode in createDraftRoute and updateRoute', async () => {
             let storedRoute: Route | null = null;
 
             const { service } = createRoutesServiceHarness({
@@ -2464,42 +2684,15 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
                 countries: ['AU'],
                 cities: ['Sidney'],
                 planning_mode: RoutePlanningMode.FLEXIBLE,
-                selected_seasons: [RouteSeason.SUMMER],
-                hemisphere: Hemisphere.SOUTHERN,
-                source_modes: [
-                    RouteDeckSourceMode.ORIGINAL_ROUTE,
-                    RouteDeckSourceMode.TRAVELER_ROUTES,
-                ],
-                added_country_currencies: ['AUD'],
             });
 
             expect(created.planning_mode).toBe(RoutePlanningMode.FLEXIBLE);
-            expect(created.selected_seasons).toEqual([RouteSeason.SUMMER]);
-            expect(created.hemisphere).toBe(Hemisphere.SOUTHERN);
-            expect(created.source_modes).toEqual([
-                RouteDeckSourceMode.ORIGINAL_ROUTE,
-                RouteDeckSourceMode.TRAVELER_ROUTES,
-            ]);
-            expect(created.added_country_currencies).toEqual(['AUD']);
 
             const updated = await service.updateRoute(ownerUser, created.id, {
                 planning_mode: RoutePlanningMode.DAILY,
-                selected_seasons: [RouteSeason.SPRING, RouteSeason.AUTUMN],
-                hemisphere: Hemisphere.NORTHERN,
-                source_modes: [RouteDeckSourceMode.TRAVELER_ROUTES],
-                added_country_currencies: ['EUR', 'GBP'],
             });
 
             expect(updated.planning_mode).toBe(RoutePlanningMode.DAILY);
-            expect(updated.selected_seasons).toEqual([
-                RouteSeason.SPRING,
-                RouteSeason.AUTUMN,
-            ]);
-            expect(updated.hemisphere).toBe(Hemisphere.NORTHERN);
-            expect(updated.source_modes).toEqual([
-                RouteDeckSourceMode.TRAVELER_ROUTES,
-            ]);
-            expect(updated.added_country_currencies).toEqual(['EUR', 'GBP']);
         });
 
         it('syncRouteDayPlan supports multi-day reuse of same place_id, preserves pool stops & metadata, enforces unique place_id 20-stop quota, and flattens FLEXIBLE mode', async () => {
@@ -2515,15 +2708,9 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
                 was_published: false,
                 date_mode: RouteDateMode.FLEXIBLE,
                 planning_mode: RoutePlanningMode.DAILY,
-                selected_seasons: [],
-                hemisphere: Hemisphere.NORTHERN,
-                source_modes: [RouteDeckSourceMode.ORIGINAL_ROUTE],
-                added_country_currencies: ['EUR'],
                 countries: ['IT'],
                 cities: ['Roma'],
                 duration_days: 1,
-                currency: 'EUR',
-                dismissed_place_ids: [p3],
                 created_at: new Date('2026-08-01T10:00:00Z'),
             } as unknown as Route;
 
@@ -3142,6 +3329,109 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
             expect(docErrors).toHaveLength(5);
         });
 
+        it('transforms and normalizes departure_country_code, departure_city, accommodation_types, and transport_types via DTO decorators while preserving undefined for PATCH safety', async () => {
+            const createDto = plainToInstance(CreateRouteDto, {
+                title: 'Ege Planı',
+                departure_country_code: '  tr  ',
+                departure_city: '  İzmir  ',
+                accommodation_types: [
+                    RouteAccommodationType.BOUTIQUE_HOTEL,
+                    RouteAccommodationType.BUNGALOW,
+                    RouteAccommodationType.BOUTIQUE_HOTEL,
+                ],
+                transport_types: [
+                    RouteTransportType.FLIGHT,
+                    RouteTransportType.RENTAL_CAR,
+                    RouteTransportType.FLIGHT,
+                ],
+            });
+            expect(createDto.departure_country_code).toBe('TR');
+            expect(createDto.departure_city).toBe('İzmir');
+            expect(createDto.accommodation_types).toEqual([
+                RouteAccommodationType.BOUTIQUE_HOTEL,
+                RouteAccommodationType.BUNGALOW,
+            ]);
+            expect(createDto.transport_types).toEqual([
+                RouteTransportType.FLIGHT,
+                RouteTransportType.RENTAL_CAR,
+            ]);
+            expect(await validate(createDto)).toHaveLength(0);
+
+            const createWhitespaceCityDto = plainToInstance(CreateRouteDto, {
+                title: 'Boşluk Şehir',
+                departure_country_code: '   ',
+                departure_city: '   ',
+            });
+            expect(createWhitespaceCityDto.departure_country_code).toBeNull();
+            expect(createWhitespaceCityDto.departure_city).toBeNull();
+            expect(await validate(createWhitespaceCityDto)).toHaveLength(0);
+
+            const updateNormalizedDto = plainToInstance(UpdateRouteDto, {
+                departure_country_code: '  tr  ',
+                departure_city: '   ',
+                accommodation_types: [
+                    RouteAccommodationType.HOTEL,
+                    RouteAccommodationType.HOTEL,
+                ],
+                transport_types: [
+                    RouteTransportType.TRAIN_BUS,
+                    RouteTransportType.TRAIN_BUS,
+                ],
+            });
+            expect(updateNormalizedDto.departure_country_code).toBe('TR');
+            expect(updateNormalizedDto.departure_city).toBeNull();
+            expect(updateNormalizedDto.accommodation_types).toEqual([
+                RouteAccommodationType.HOTEL,
+            ]);
+            expect(updateNormalizedDto.transport_types).toEqual([
+                RouteTransportType.TRAIN_BUS,
+            ]);
+            expect(await validate(updateNormalizedDto)).toHaveLength(0);
+
+            const partialUpdateDto = plainToInstance(UpdateRouteDto, {
+                title: 'Sadece Başlık Güncelle',
+            });
+            expect(partialUpdateDto.departure_country_code).toBeUndefined();
+            expect(partialUpdateDto.departure_city).toBeUndefined();
+            expect(partialUpdateDto.accommodation_types).toBeUndefined();
+            expect(partialUpdateDto.transport_types).toBeUndefined();
+            expect(await validate(partialUpdateDto)).toHaveLength(0);
+
+            const syncDayPlanDto = plainToInstance(SyncRouteDayPlanDto, {
+                planning_mode: RoutePlanningMode.DAILY,
+                departure_country_code: '  tr  ',
+                departure_city: '  İzmir  ',
+                accommodation_types: [
+                    RouteAccommodationType.HOSTEL,
+                    RouteAccommodationType.HOSTEL,
+                ],
+                transport_types: [
+                    RouteTransportType.PUBLIC_TRANSIT,
+                    RouteTransportType.WALKING_BIKE,
+                    RouteTransportType.PUBLIC_TRANSIT,
+                ],
+                days: [],
+            });
+            expect(syncDayPlanDto.departure_country_code).toBe('TR');
+            expect(syncDayPlanDto.departure_city).toBe('İzmir');
+            expect(syncDayPlanDto.accommodation_types).toEqual([
+                RouteAccommodationType.HOSTEL,
+            ]);
+            expect(syncDayPlanDto.transport_types).toEqual([
+                RouteTransportType.PUBLIC_TRANSIT,
+                RouteTransportType.WALKING_BIKE,
+            ]);
+            expect(await validate(syncDayPlanDto)).toHaveLength(0);
+
+            const syncWhitespaceCityDto = plainToInstance(SyncRouteDayPlanDto, {
+                planning_mode: RoutePlanningMode.DAILY,
+                departure_city: '   ',
+                days: [],
+            });
+            expect(syncWhitespaceCityDto.departure_city).toBeNull();
+            expect(await validate(syncWhitespaceCityDto)).toHaveLength(0);
+        });
+
         it('persists and updates normalized departure_country_code, departure_city, deduplicated accommodation_types and transport_types in createDraftRoute, updateRoute and syncRouteDayPlan', async () => {
             let storedRoute: Route | null = null;
             let storedStops: Array<Record<string, unknown>> = [];
@@ -3575,8 +3865,6 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
                 was_published: false,
                 countries: ['IT'],
                 cities: ['Roma'],
-                currency: 'EUR',
-                dismissed_place_ids: [],
                 created_at: new Date('2026-08-02T10:00:00Z'),
             } as unknown as Route;
 
@@ -3884,6 +4172,241 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
         });
     });
 
+    describe('Relational Schema Split (RouteRequirements & RouteStats) & Flat JSON Contracts', () => {
+        const testUser = {
+            id: 'user-split-1',
+            username: 'split_traveler',
+            display_name: 'Split Traveler',
+            global_rank: GlobalRank.PATHFINDER,
+            subscription_tier: SubscriptionTier.FREE,
+            subscription_expires_at: null,
+        } as User;
+
+        it('createDraftRoute, updateRoute, syncRouteDayPlan, and publishRoute persist requirements/budget to route_requirements, initialize route_stats, and return flat response payloads', async () => {
+            let storedRoute: Route | null = null;
+            let storedStops: Array<Record<string, unknown>> = [];
+
+            const {
+                service,
+                stopsService,
+                lifecycleService,
+                routeRequirementsStore,
+                routeStatsStore,
+                routeRequirementsRepoMock,
+                routeStatsRepoMock,
+            } = createRoutesServiceHarness({
+                users: [testUser],
+                routeSave: jest.fn((r: Route) => {
+                    storedRoute = {
+                        ...r,
+                        id: r.id ?? 'route-split-1',
+                        created_at:
+                            r.created_at ?? new Date('2026-08-01T10:00:00Z'),
+                    };
+                    return Promise.resolve(storedRoute);
+                }),
+                routeFindOne: jest.fn(() => Promise.resolve(storedRoute)),
+                stopSave: jest.fn((s: Record<string, unknown>) => {
+                    const saved = {
+                        ...s,
+                        id: (s.id as string) ?? 'stop-split-1',
+                    };
+                    storedStops.push(saved);
+                    return Promise.resolve(saved);
+                }),
+                stopFind: jest.fn(() => Promise.resolve([...storedStops])),
+                stopDelete: jest.fn(() => {
+                    storedStops = [];
+                    return Promise.resolve(undefined);
+                }),
+            });
+
+            // 1. createDraftRoute creates route_requirements + route_stats and returns flat JSON
+            const created = await service.createDraftRoute(testUser, {
+                title: 'Split Şema Turu',
+                countries: ['IT'],
+                cities: ['Roma'],
+                departure_country_code: 'tr',
+                departure_city: 'İstanbul',
+                adults_count: 2,
+                children_count: 1,
+                accommodation_types: [RouteAccommodationType.HOTEL],
+                transport_types: [RouteTransportType.FLIGHT],
+                is_budget_enabled: true,
+                currency: 'EUR',
+                estimated_min_budget: 500,
+                estimated_total_budget: 1000,
+                budget_breakdown: { stay: 600, food: 400 },
+                stops: [
+                    {
+                        place_id: '11111111-1111-4111-8111-111111111111',
+                        rating: 5,
+                    },
+                ],
+            });
+
+            expect(routeRequirementsRepoMock.save).toHaveBeenCalled();
+            expect(routeStatsRepoMock.save).toHaveBeenCalled();
+            expect(routeRequirementsStore.get(created.id)).toMatchObject({
+                route_id: created.id,
+                departure_country_code: 'TR',
+                departure_city: 'İstanbul',
+                adults_count: 2,
+                children_count: 1,
+                travelers_count: 3,
+                currency: 'EUR',
+                estimated_min_budget: 500,
+                estimated_total_budget: 1000,
+            });
+            expect(routeStatsStore.get(created.id)).toEqual({
+                route_id: created.id,
+                fork_count: 0,
+                swipe_right_count: 0,
+                swipe_left_count: 0,
+            });
+            expect('requirements' in (created as Record<string, unknown>)).toBe(
+                false,
+            );
+            expect('stats' in (created as Record<string, unknown>)).toBe(false);
+            expect(created.departure_country_code).toBe('TR');
+            expect(created.currency).toBe('EUR');
+            expect(created.fork_count).toBe(0);
+
+            // 2. updateRoute updates route_requirements and returns flat JSON
+            const updated = await service.updateRoute(testUser, created.id, {
+                currency: 'USD',
+                estimated_total_budget: 1400,
+            });
+            expect(routeRequirementsStore.get(created.id)).toMatchObject({
+                currency: 'USD',
+                estimated_total_budget: 1400,
+                estimated_total_budget_usd: 1400,
+            });
+            expect('requirements' in (updated as Record<string, unknown>)).toBe(
+                false,
+            );
+            expect(updated.currency).toBe('USD');
+            expect(updated.estimated_total_budget).toBe(1400);
+
+            // 3. syncRouteDayPlan persists departure/accommodation/transport into route_requirements
+            const synced = await stopsService.syncRouteDayPlan(
+                testUser,
+                created.id,
+                {
+                    planning_mode: RoutePlanningMode.DAILY,
+                    duration_days: 2,
+                    departure_country_code: 'de',
+                    departure_city: 'Berlin',
+                    accommodation_types: [
+                        RouteAccommodationType.BOUTIQUE_HOTEL,
+                    ],
+                    transport_types: [RouteTransportType.TRAIN_BUS],
+                    days: [
+                        {
+                            day_number: 1,
+                            stops: [
+                                {
+                                    place_id:
+                                        '11111111-1111-4111-8111-111111111111',
+                                },
+                            ],
+                        },
+                    ],
+                },
+            );
+            expect(routeRequirementsStore.get(created.id)).toMatchObject({
+                departure_country_code: 'DE',
+                departure_city: 'Berlin',
+                accommodation_types: [RouteAccommodationType.BOUTIQUE_HOTEL],
+                transport_types: [RouteTransportType.TRAIN_BUS],
+            });
+            expect('requirements' in (synced as Record<string, unknown>)).toBe(
+                false,
+            );
+            expect(synced.departure_country_code).toBe('DE');
+            expect(synced.departure_city).toBe('Berlin');
+
+            // 4. publishRoute updates budget in route_requirements and returns flat JSON
+            const published = await lifecycleService.publishRoute(
+                testUser,
+                created.id,
+                {
+                    currency: 'EUR',
+                    estimated_min_budget: 800,
+                    estimated_total_budget: 1600,
+                    budget_breakdown: { stay: 1000, food: 600 },
+                },
+            );
+            expect(routeRequirementsStore.get(created.id)).toMatchObject({
+                currency: 'EUR',
+                estimated_min_budget: 800,
+                estimated_total_budget: 1600,
+            });
+            expect(
+                'requirements' in (published as Record<string, unknown>),
+            ).toBe(false);
+            expect('stats' in (published as Record<string, unknown>)).toBe(
+                false,
+            );
+            expect(published.status).toBe(RouteStatus.PUBLISHED);
+            expect(published.estimated_total_budget).toBe(1600);
+        });
+
+        it('recordSwipe updates route_stats without writing to routes table', async () => {
+            const route = {
+                id: 'route-swipe-split-1',
+                user_id: testUser.id,
+                title: 'Swipe Hedef Rota',
+                status: RouteStatus.PUBLISHED,
+                created_at: new Date('2026-08-01T10:00:00Z'),
+            } as unknown as Route;
+
+            const {
+                discoveryDeckService,
+                routeRepoMock,
+                routeStatsRepoMock,
+                routeStatsStore,
+            } = createRoutesServiceHarness({
+                users: [testUser],
+                routeFindOne: jest.fn().mockResolvedValue(route),
+            });
+
+            // First RIGHT swipe creates route_stats row with swipe_right_count = 1
+            const res1 = await discoveryDeckService.recordSwipe(route.id, {
+                direction: 'RIGHT',
+            });
+            expect(res1).toEqual({
+                route_id: route.id,
+                direction: 'RIGHT',
+                creator_trust_score: 100,
+            });
+            expect(routeStatsStore.get(route.id)).toEqual({
+                route_id: route.id,
+                fork_count: 0,
+                swipe_right_count: 1,
+                swipe_left_count: 0,
+            });
+
+            // Second LEFT swipe increments existing route_stats row
+            const res2 = await discoveryDeckService.recordSwipe(route.id, {
+                direction: 'LEFT',
+            });
+            expect(res2.direction).toBe('LEFT');
+            expect(routeStatsStore.get(route.id)).toEqual({
+                route_id: route.id,
+                fork_count: 0,
+                swipe_right_count: 1,
+                swipe_left_count: 1,
+            });
+
+            // Zero writes to routes table
+            expect(routeStatsRepoMock.save).toHaveBeenCalledTimes(1);
+            expect(routeStatsRepoMock.increment).toHaveBeenCalledTimes(1);
+            expect(routeRepoMock.increment).not.toHaveBeenCalled();
+            expect(routeRepoMock.save).not.toHaveBeenCalled();
+        });
+    });
+
     describe('RoutesModule — NestJS DI & Acyclic Module Wiring', () => {
         it('compiles RoutesModule with zero circular/missing dependencies and registers static controllers before RoutesController', async () => {
             const mockRepo = {
@@ -3924,6 +4447,10 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
             })
                 .overrideProvider(getRepositoryToken(Route))
                 .useValue(mockRepo)
+                .overrideProvider(getRepositoryToken(RouteRequirements))
+                .useValue(mockRepo)
+                .overrideProvider(getRepositoryToken(RouteStats))
+                .useValue(mockRepo)
                 .overrideProvider(getRepositoryToken(RouteStop))
                 .useValue(mockRepo)
                 .overrideProvider(getRepositoryToken(RouteStay))
@@ -3958,6 +4485,10 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
                 .useValue({
                     validateStopMediaQuota: jest.fn(),
                     createPresignedDownloadUrl: jest.fn(),
+                })
+                .overrideProvider(MediaQuotaPolicy)
+                .useValue({
+                    validateStopMediaQuota: jest.fn(),
                 })
                 .overrideProvider(PlacesService)
                 .useValue({

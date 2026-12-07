@@ -264,29 +264,6 @@ export class RoutePlanningMapper {
         return Array.from(codes);
     }
 
-    normalizeDepartureCountryCode(code?: string | null): string | null {
-        if (code === null || code === undefined) {
-            return null;
-        }
-        const trimmed = code.trim().toUpperCase();
-        return trimmed.length > 0 ? trimmed : null;
-    }
-
-    normalizeDepartureCity(city?: string | null): string | null {
-        if (city === null || city === undefined) {
-            return null;
-        }
-        const trimmed = city.trim();
-        return trimmed.length > 0 ? trimmed : null;
-    }
-
-    deduplicateEnumArray<T>(values?: T[] | null): T[] {
-        if (!Array.isArray(values) || values.length === 0) {
-            return [];
-        }
-        return Array.from(new Set(values));
-    }
-
     /**
      * Paylaşılan Rotalar (PUBLISHED) ve Kişisel Anılarım (PRIVATE_MEMORY) listelerini
      * Ülke, Şehir ve Tarih (başlangıç/bitiş veya yıl) bazlı filtreler.

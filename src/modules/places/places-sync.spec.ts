@@ -22,6 +22,7 @@ import {
 } from '../../common/constants/place-types.constants';
 import { GeographyService } from '../geography/geography.service';
 import { RouteStop } from '../routes/entities/route-stop.entity';
+import { RouteStats } from '../routes/entities/route-stats.entity';
 import { Route } from '../routes/entities/route.entity';
 import { User } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
@@ -283,6 +284,143 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             ]);
             expect(map.get('p1')).toEqual(['r-pub-1']);
             expect(map.get('p2')).toEqual(['r-pub-2']);
+        });
+    });
+
+    describe('getPlaceRelatedRoutes', () => {
+        it('left-joins RouteStats and orders by route_stats.fork_count and route_stats.swipe_right_count DESC NULLS LAST', async () => {
+            const leftJoinCalls: Array<{
+                entity: unknown;
+                alias: string;
+                condition: string;
+            }> = [];
+            const orderByCalls: Array<{
+                sort: string;
+                order?: string;
+                nulls?: string;
+            }> = [];
+
+            interface MockRelatedRouteQueryBuilder {
+                innerJoin: jest.Mock<
+                    MockRelatedRouteQueryBuilder,
+                    [unknown, string, string]
+                >;
+                leftJoin: jest.Mock<
+                    MockRelatedRouteQueryBuilder,
+                    [unknown, string, string]
+                >;
+                addSelect: jest.Mock<MockRelatedRouteQueryBuilder, [string[]]>;
+                where: jest.Mock<
+                    MockRelatedRouteQueryBuilder,
+                    [string, Record<string, unknown>?]
+                >;
+                andWhere: jest.Mock<
+                    MockRelatedRouteQueryBuilder,
+                    [string, Record<string, unknown>?]
+                >;
+                orderBy: jest.Mock<
+                    MockRelatedRouteQueryBuilder,
+                    [string, string?]
+                >;
+                addOrderBy: jest.Mock<
+                    MockRelatedRouteQueryBuilder,
+                    [string, string?, string?]
+                >;
+                skip: jest.Mock<MockRelatedRouteQueryBuilder, [number]>;
+                take: jest.Mock<MockRelatedRouteQueryBuilder, [number]>;
+                getMany: jest.Mock<Promise<Partial<Route>[]>, []>;
+            }
+
+            const qb: MockRelatedRouteQueryBuilder = {
+                innerJoin: jest.fn(() => qb),
+                leftJoin: jest.fn(
+                    (entity: unknown, alias: string, condition: string) => {
+                        leftJoinCalls.push({ entity, alias, condition });
+                        return qb;
+                    },
+                ),
+                addSelect: jest.fn(() => qb),
+                where: jest.fn(() => qb),
+                andWhere: jest.fn(() => qb),
+                orderBy: jest.fn((sort: string, order?: string) => {
+                    orderByCalls.push({ sort, order });
+                    return qb;
+                }),
+                addOrderBy: jest.fn(
+                    (sort: string, order?: string, nulls?: string) => {
+                        orderByCalls.push({ sort, order, nulls });
+                        return qb;
+                    },
+                ),
+                skip: jest.fn(() => qb),
+                take: jest.fn(() => qb),
+                getMany: jest
+                    .fn<Promise<Partial<Route>[]>, []>()
+                    .mockResolvedValue([
+                        {
+                            id: 'r-pub-1',
+                            status: RouteStatus.PUBLISHED,
+                        },
+                    ]),
+            };
+
+            const placeRepo = {
+                findOne: jest.fn().mockResolvedValue(makePlace({ id: 'p1' })),
+                find: jest
+                    .fn()
+                    .mockResolvedValue([
+                        makePlace({ id: 'p1', default_name: 'Amintas' }),
+                    ]),
+            };
+            const routeRepo = {
+                createQueryBuilder: jest.fn(() => qb),
+            };
+            const routeStopRepo = {
+                find: jest
+                    .fn()
+                    .mockResolvedValue([
+                        { place_id: 'p1', route_id: 'r-pub-1', order_index: 0 },
+                    ]),
+            };
+
+            const service = new PlaceRelationsService(
+                placeRepo as never,
+                new ConfigService(),
+                routeRepo as never,
+                routeStopRepo as never,
+            );
+
+            const res = await service.getPlaceRelatedRoutes('p1', {
+                page: 1,
+                limit: 10,
+            });
+
+            expect(res.count).toBe(1);
+            expect(leftJoinCalls).toEqual([
+                {
+                    entity: RouteStats,
+                    alias: 'route_stats',
+                    condition: 'route_stats.route_id = route.id',
+                },
+            ]);
+            expect(qb.addSelect).toHaveBeenCalledWith([
+                'route_stats.fork_count',
+                'route_stats.swipe_right_count',
+            ]);
+            expect(orderByCalls).toEqual([
+                { sort: 'route.is_boosted', order: 'DESC' },
+                {
+                    sort: 'route_stats.fork_count',
+                    order: 'DESC',
+                    nulls: 'NULLS LAST',
+                },
+                {
+                    sort: 'route_stats.swipe_right_count',
+                    order: 'DESC',
+                    nulls: 'NULLS LAST',
+                },
+                { sort: 'route.created_at', order: 'DESC' },
+            ]);
         });
     });
 
@@ -3839,6 +3977,8 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 .overrideProvider(getRepositoryToken(Route))
                 .useValue(mockRepo)
                 .overrideProvider(getRepositoryToken(RouteStop))
+                .useValue(mockRepo)
+                .overrideProvider(getRepositoryToken(RouteStats))
                 .useValue(mockRepo)
                 .overrideProvider(getQueueToken(PLACE_REFRESH_QUEUE))
                 .useValue(mockQueue)

@@ -12,6 +12,7 @@ import { GamificationService } from './gamification/gamification.service';
 import { PlaceEnrichmentMapper } from './places/mappers/place-enrichment.mapper';
 import { PlaceListsService } from './places/services/place-lists.service';
 import { MediaService } from './media/media.service';
+import { MediaQuotaPolicy } from './media/policies/media-quota.policy';
 import { RoutePlanningMapper } from './routes/mappers/route-planning.mapper';
 import { RouteQuotaPolicy } from './routes/policies/route-quota.policy';
 import { RouteEnrichmentService } from './routes/services/route-enrichment.service';
@@ -239,15 +240,29 @@ describe('Been Here Core Business Rules (TRD & Manifesto)', () => {
 
     describe('MediaService — Free vs Premium Quotas & Video Restrictions', () => {
         let mediaService: MediaService;
+        let mediaQuotaPolicy: MediaQuotaPolicy;
         let usersService: UsersService;
 
         beforeEach(() => {
             usersService = new UsersService({} as never);
-            mediaService = new MediaService(
-                new ConfigService(),
+            const configService = new ConfigService();
+            const routeRepoMock = { findOne: jest.fn() } as never;
+            const stopRepoMock = {
+                findOne: jest.fn(),
+                find: jest.fn(),
+            } as never;
+            mediaQuotaPolicy = new MediaQuotaPolicy(
+                configService,
                 usersService,
-                { findOne: jest.fn() } as never,
-                { findOne: jest.fn(), find: jest.fn() } as never,
+                routeRepoMock,
+                stopRepoMock,
+            );
+            mediaService = new MediaService(
+                configService,
+                usersService,
+                routeRepoMock,
+                stopRepoMock,
+                mediaQuotaPolicy,
             );
         });
 
@@ -293,7 +308,7 @@ describe('Been Here Core Business Rules (TRD & Manifesto)', () => {
 
             // 3 photos in a single stop is allowed
             expect(() =>
-                mediaService.validateStopMediaQuota(
+                mediaQuotaPolicy.validateStopMediaQuota(
                     freeUser,
                     ['a.webp', 'b.webp', 'c.webp'],
                     0,
@@ -302,7 +317,7 @@ describe('Been Here Core Business Rules (TRD & Manifesto)', () => {
 
             // Exceeding 3 photos in a single stop (4 photos) throws
             expect(() =>
-                mediaService.validateStopMediaQuota(
+                mediaQuotaPolicy.validateStopMediaQuota(
                     freeUser,
                     ['a.webp', 'b.webp', 'c.webp', 'd.webp'],
                     0,
@@ -311,7 +326,7 @@ describe('Been Here Core Business Rules (TRD & Manifesto)', () => {
 
             // Exceeding 60 total photos across the route (58 in other stops + 3 in current = 61)
             expect(() =>
-                mediaService.validateStopMediaQuota(
+                mediaQuotaPolicy.validateStopMediaQuota(
                     freeUser,
                     ['a.webp', 'b.webp', 'c.webp'],
                     58,

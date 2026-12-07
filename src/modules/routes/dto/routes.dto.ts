@@ -21,12 +21,14 @@ import {
     ValidateNested,
 } from 'class-validator';
 import {
-    Hemisphere,
+    DeduplicateArray,
+    TrimToNull,
+    UppercaseCode,
+} from '../../../common/decorators';
+import {
     RouteAccommodationType,
     RouteDateMode,
-    RouteDeckSourceMode,
     RoutePlanningMode,
-    RouteSeason,
     RouteStatus,
     RouteTransportType,
     StayType,
@@ -129,26 +131,6 @@ export class CreateRouteDto {
     planning_mode?: RoutePlanningMode;
 
     @IsOptional()
-    @IsArray()
-    @IsEnum(RouteSeason, { each: true })
-    selected_seasons?: RouteSeason[];
-
-    @ValidateIf((_, value) => value !== null)
-    @IsOptional()
-    @IsEnum(Hemisphere)
-    hemisphere?: Hemisphere | null;
-
-    @IsOptional()
-    @IsArray()
-    @IsEnum(RouteDeckSourceMode, { each: true })
-    source_modes?: RouteDeckSourceMode[];
-
-    @IsOptional()
-    @IsArray()
-    @IsString({ each: true })
-    added_country_currencies?: string[];
-
-    @IsOptional()
     @IsString()
     start_date?: string;
 
@@ -176,23 +158,27 @@ export class CreateRouteDto {
     @IsString({ each: true })
     cities?: string[];
 
+    @UppercaseCode()
     @ValidateIf((_, value) => value !== null)
     @IsOptional()
     @IsString()
     @MaxLength(10)
     departure_country_code?: string | null;
 
+    @TrimToNull()
     @ValidateIf((_, value) => value !== null)
     @IsOptional()
     @IsString()
     @MaxLength(120)
     departure_city?: string | null;
 
+    @DeduplicateArray()
     @IsOptional()
     @IsArray()
     @IsEnum(RouteAccommodationType, { each: true })
     accommodation_types?: RouteAccommodationType[];
 
+    @DeduplicateArray()
     @IsOptional()
     @IsArray()
     @IsEnum(RouteTransportType, { each: true })
@@ -340,26 +326,6 @@ export class UpdateRouteDto {
     planning_mode?: RoutePlanningMode;
 
     @IsOptional()
-    @IsArray()
-    @IsEnum(RouteSeason, { each: true })
-    selected_seasons?: RouteSeason[];
-
-    @ValidateIf((_, value) => value !== null)
-    @IsOptional()
-    @IsEnum(Hemisphere)
-    hemisphere?: Hemisphere | null;
-
-    @IsOptional()
-    @IsArray()
-    @IsEnum(RouteDeckSourceMode, { each: true })
-    source_modes?: RouteDeckSourceMode[];
-
-    @IsOptional()
-    @IsArray()
-    @IsString({ each: true })
-    added_country_currencies?: string[];
-
-    @IsOptional()
     @IsString()
     start_date?: string;
 
@@ -387,23 +353,27 @@ export class UpdateRouteDto {
     @IsString({ each: true })
     cities?: string[];
 
+    @UppercaseCode()
     @ValidateIf((_, value) => value !== null)
     @IsOptional()
     @IsString()
     @MaxLength(10)
     departure_country_code?: string | null;
 
+    @TrimToNull()
     @ValidateIf((_, value) => value !== null)
     @IsOptional()
     @IsString()
     @MaxLength(120)
     departure_city?: string | null;
 
+    @DeduplicateArray()
     @IsOptional()
     @IsArray()
     @IsEnum(RouteAccommodationType, { each: true })
     accommodation_types?: RouteAccommodationType[];
 
+    @DeduplicateArray()
     @IsOptional()
     @IsArray()
     @IsEnum(RouteTransportType, { each: true })
@@ -510,26 +480,6 @@ export class PublishRouteDto {
     @IsOptional()
     @IsEnum(RoutePlanningMode)
     planning_mode?: RoutePlanningMode;
-
-    @IsOptional()
-    @IsArray()
-    @IsEnum(RouteSeason, { each: true })
-    selected_seasons?: RouteSeason[];
-
-    @ValidateIf((_, value) => value !== null)
-    @IsOptional()
-    @IsEnum(Hemisphere)
-    hemisphere?: Hemisphere | null;
-
-    @IsOptional()
-    @IsArray()
-    @IsEnum(RouteDeckSourceMode, { each: true })
-    source_modes?: RouteDeckSourceMode[];
-
-    @IsOptional()
-    @IsArray()
-    @IsString({ each: true })
-    added_country_currencies?: string[];
 
     @IsOptional()
     @IsString()
@@ -827,24 +777,6 @@ export class DeckTravelersQueryDto {
     limit?: number = 50;
 }
 
-export class DismissPlaceInRouteDto {
-    @IsUUID()
-    place_id!: string;
-}
-
-export class RestoreDismissedPlaceDto {
-    @ValidateIf((_, value) => value !== null)
-    @IsOptional()
-    @IsInt()
-    @Min(1)
-    day_number?: number | null;
-
-    @IsOptional()
-    @IsInt()
-    @Min(0)
-    order_index?: number;
-}
-
 export class SwipeRouteDto {
     @IsIn(['RIGHT', 'LEFT'])
     direction!: 'RIGHT' | 'LEFT';
@@ -945,23 +877,27 @@ export class SyncRouteDayPlanDto {
     @Type(() => DayPlanStopItemDto)
     unassigned_stops?: DayPlanStopItemDto[];
 
+    @UppercaseCode()
     @ValidateIf((_, value) => value !== null)
     @IsOptional()
     @IsString()
     @MaxLength(10)
     departure_country_code?: string | null;
 
+    @TrimToNull()
     @ValidateIf((_, value) => value !== null)
     @IsOptional()
     @IsString()
     @MaxLength(120)
     departure_city?: string | null;
 
+    @DeduplicateArray()
     @IsOptional()
     @IsArray()
     @IsEnum(RouteAccommodationType, { each: true })
     accommodation_types?: RouteAccommodationType[];
 
+    @DeduplicateArray()
     @IsOptional()
     @IsArray()
     @IsEnum(RouteTransportType, { each: true })

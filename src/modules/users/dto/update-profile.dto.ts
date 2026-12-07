@@ -9,7 +9,9 @@ import {
     IsString,
     MaxLength,
     MinLength,
+    ValidateIf,
 } from 'class-validator';
+import { TrimToNull, UppercaseCode } from '../../../common/decorators';
 import { SubscriptionTier } from '../../../common/enums';
 
 export class UpdateProfileDto {
@@ -47,20 +49,26 @@ export class UpdateProfileDto {
     @IsObject()
     social_links?: Record<string, string>;
 
+    @TrimToNull()
+    @ValidateIf((_, value) => value !== null)
     @IsOptional()
     @IsString()
     @MaxLength(280)
-    bio?: string;
+    bio?: string | null;
 
+    @TrimToNull()
+    @ValidateIf((_, value) => value !== null)
     @IsOptional()
     @IsString()
     @MaxLength(100)
-    home_city?: string;
+    home_city?: string | null;
 
+    @UppercaseCode()
+    @ValidateIf((_, value) => value !== null)
     @IsOptional()
     @IsString()
     @MaxLength(10)
-    home_country_code?: string;
+    home_country_code?: string | null;
 
     @IsOptional()
     @IsIn(['TRY', 'EUR', 'USD', 'GBP'])

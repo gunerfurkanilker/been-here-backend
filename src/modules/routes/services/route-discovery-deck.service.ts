@@ -39,6 +39,8 @@ import {
     DiscoveryDeckQueryDto,
     SwipeRouteDto,
 } from '../dto/routes.dto';
+import { RouteRequirements } from '../entities/route-requirements.entity';
+import { RouteStats } from '../entities/route-stats.entity';
 import { RouteStop } from '../entities/route-stop.entity';
 import { Route } from '../entities/route.entity';
 import { RoutePlanningMapper } from '../mappers/route-planning.mapper';
@@ -83,6 +85,9 @@ export class RouteDiscoveryDeckService {
         private readonly userRepo?: Repository<User>,
         @Optional()
         private readonly placeAutoSeedService?: PlaceAutoSeedService,
+        @Optional()
+        @InjectRepository(RouteStats)
+        private readonly routeStatsRepo?: Repository<RouteStats>,
     ) {}
 
     /**
@@ -101,16 +106,13 @@ export class RouteDiscoveryDeckService {
         );
 
         // Eğer kullanıcı aktif bir taslak rota için mekan/gezgin rotası inceliyorsa,
-        // o rotada daha önce sağa (stops) veya sola (dismissed_place_ids) kaydırdığı mekanları tespit et
+        // o rotada daha önce sağa (stops) eklediği mekanları tespit et
         const evaluatedPlaceIds = new Set<string>();
         if (query.exclude_for_route_id) {
             const activeDraftRoute = await this.routeRepo.findOne({
                 where: { id: query.exclude_for_route_id },
             });
             if (activeDraftRoute) {
-                for (const pid of activeDraftRoute.dismissed_place_ids ?? []) {
-                    evaluatedPlaceIds.add(pid);
-                }
                 const activeDraftStops = await this.stopRepo.find({
                     where: { route_id: activeDraftRoute.id },
                 });
@@ -464,6 +466,11 @@ export class RouteDiscoveryDeckService {
                     .createQueryBuilder('stop')
                     .innerJoin(Route, 'route', 'route.id = stop.route_id')
                     .innerJoin(User, 'creator', 'creator.id = route.user_id')
+                    .leftJoin(
+                        RouteStats,
+                        'route_stats',
+                        'route_stats.route_id = route.id',
+                    )
                     .select('stop.place_id', 'place_id')
                     .addSelect('creator.id', 'author_id')
                     .addSelect('creator.username', 'author_username')
@@ -476,7 +483,7 @@ export class RouteDiscoveryDeckService {
                         shadowbanThreshold,
                     })
                     .orderBy('route.is_boosted', 'DESC')
-                    .addOrderBy('route.fork_count', 'DESC')
+                    .addOrderBy('route_stats.fork_count', 'DESC', 'NULLS LAST')
                     .addOrderBy('route.created_at', 'DESC')
                     .getRawMany<PlaceRouteAuthorRow>()) ?? [];
 
@@ -579,6 +586,15 @@ export class RouteDiscoveryDeckService {
         const qb = this.routeRepo
             .createQueryBuilder('route')
             .innerJoin(User, 'creator', 'creator.id = route.user_id')
+            .leftJoin(
+                RouteStats,
+                'route_stats',
+                'route_stats.route_id = route.id',
+            )
+            .addSelect([
+                'route_stats.fork_count',
+                'route_stats.swipe_right_count',
+            ])
             .where('route.status = :status', { status: RouteStatus.PUBLISHED })
             .andWhere('creator.trust_score >= :shadowbanThreshold', {
                 shadowbanThreshold,
@@ -596,16 +612,30 @@ export class RouteDiscoveryDeckService {
         const minBudgetUsd = query.min_budget_usd ?? query.min_budget;
         const maxBudgetUsd = query.max_budget_usd ?? query.max_budget;
 
+        if (minBudgetUsd !== undefined || maxBudgetUsd !== undefined) {
+            qb.innerJoin(
+                RouteRequirements,
+                'route_req',
+                'route_req.route_id = route.id',
+            );
+        }
+
         if (minBudgetUsd !== undefined) {
-            qb.andWhere('route.estimated_total_budget_usd >= :minBudgetUsd', {
-                minBudgetUsd,
-            });
+            qb.andWhere(
+                'route_req.estimated_total_budget_usd >= :minBudgetUsd',
+                {
+                    minBudgetUsd,
+                },
+            );
         }
 
         if (maxBudgetUsd !== undefined) {
-            qb.andWhere('route.estimated_total_budget_usd <= :maxBudgetUsd', {
-                maxBudgetUsd,
-            });
+            qb.andWhere(
+                'route_req.estimated_total_budget_usd <= :maxBudgetUsd',
+                {
+                    maxBudgetUsd,
+                },
+            );
         }
 
         if (query.flexible_period) {
@@ -733,8 +763,8 @@ export class RouteDiscoveryDeckService {
         const offset = Math.max(0, query.offset ?? 0);
 
         qb.orderBy('route.is_boosted', 'DESC')
-            .addOrderBy('route.fork_count', 'DESC')
-            .addOrderBy('route.swipe_right_count', 'DESC')
+            .addOrderBy('route_stats.fork_count', 'DESC', 'NULLS LAST')
+            .addOrderBy('route_stats.swipe_right_count', 'DESC', 'NULLS LAST')
             .addOrderBy('route.created_at', 'DESC');
 
         if (typeof qb.skip === 'function') {
@@ -752,9 +782,14 @@ export class RouteDiscoveryDeckService {
         }
         const hasMore = offset + routes.length < totalCount;
 
-        const authorMap = await this.enrichmentService.resolveAuthorMap(
-            routes.map((r) => r.user_id),
-        );
+        const routeIds = routes.map((r) => r.id);
+        const [authorMap, requirementsMap, statsMap] = await Promise.all([
+            this.enrichmentService.resolveAuthorMap(
+                routes.map((r) => r.user_id),
+            ),
+            this.enrichmentService.loadRequirementsMap(routeIds),
+            this.enrichmentService.loadStatsMap(routeIds),
+        ]);
 
         // Anasayfa kartları için her rotanın altında maksimum 7 mekan ismini (tag) hazırla
         // Ayrıca Gezgin Rotaları (exclude_for_route_id) modunda daha önce A gezgininde sağa/sola kaydırılmış
@@ -789,16 +824,15 @@ export class RouteDiscoveryDeckService {
                           )
                         : routeStops;
 
+                const mergedRoute =
+                    this.enrichmentService.mergeRouteWithRelations(
+                        r,
+                        requirementsMap.get(r.id) ?? null,
+                        statsMap.get(r.id) ?? null,
+                    );
+
                 return {
-                    ...r,
-                    departure_country_code: r.departure_country_code ?? null,
-                    departure_city: r.departure_city ?? null,
-                    accommodation_types: Array.isArray(r.accommodation_types)
-                        ? r.accommodation_types
-                        : [],
-                    transport_types: Array.isArray(r.transport_types)
-                        ? r.transport_types
-                        : [],
+                    ...mergedRoute,
                     author: authorMap.get(r.user_id) ?? null,
                     continent: this.planningMapper.resolveRouteContinent(
                         r.countries,
@@ -809,7 +843,9 @@ export class RouteDiscoveryDeckService {
                     ),
                     date_range_text: this.planningMapper.formatDateRangeText(r),
                     local_currency_symbol:
-                        this.planningMapper.resolveCurrencySymbol(r.currency),
+                        this.planningMapper.resolveCurrencySymbol(
+                            mergedRoute.currency,
+                        ),
                     preview_place_names: previewPlaceNames,
                     total_stops_count: routeStops.length,
                     unseen_stops_count: unseenStops.length,
@@ -1007,18 +1043,28 @@ export class RouteDiscoveryDeckService {
             throw new NotFoundException('Rota bulunamadı.');
         }
 
-        if (dto.direction === 'RIGHT') {
-            await this.routeRepo.increment(
-                { id: routeId },
-                'swipe_right_count',
-                1,
-            );
-        } else {
-            await this.routeRepo.increment(
-                { id: routeId },
-                'swipe_left_count',
-                1,
-            );
+        if (this.routeStatsRepo) {
+            const existingStats = await this.routeStatsRepo.findOne({
+                where: { route_id: routeId },
+            });
+            if (!existingStats) {
+                await this.routeStatsRepo.save(
+                    this.routeStatsRepo.create({
+                        route_id: routeId,
+                        fork_count: 0,
+                        swipe_right_count: dto.direction === 'RIGHT' ? 1 : 0,
+                        swipe_left_count: dto.direction === 'LEFT' ? 1 : 0,
+                    }),
+                );
+            } else {
+                await this.routeStatsRepo.increment(
+                    { route_id: routeId },
+                    dto.direction === 'RIGHT'
+                        ? 'swipe_right_count'
+                        : 'swipe_left_count',
+                    1,
+                );
+            }
         }
 
         const updatedTrustScore =

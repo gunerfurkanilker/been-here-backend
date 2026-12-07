@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import {
@@ -11,6 +11,8 @@ import { Place } from '../../places/entities/place.entity';
 import { User } from '../../users/entities/user.entity';
 import { UsersService } from '../../users/users.service';
 import { BatchGeofenceSyncDto, MatchExifRequestDto } from '../dto/routes.dto';
+import { RouteRequirements } from '../entities/route-requirements.entity';
+import { RouteStats } from '../entities/route-stats.entity';
 import { RouteStop } from '../entities/route-stop.entity';
 import { Route } from '../entities/route.entity';
 import { RoutePlanningMapper } from '../mappers/route-planning.mapper';
@@ -29,6 +31,12 @@ export class RouteLocationSyncService {
         private readonly gamificationService: GamificationService,
         private readonly planningMapper: RoutePlanningMapper,
         private readonly enrichmentService: RouteEnrichmentService,
+        @Optional()
+        @InjectRepository(RouteRequirements)
+        private readonly routeRequirementsRepo?: Repository<RouteRequirements>,
+        @Optional()
+        @InjectRepository(RouteStats)
+        private readonly routeStatsRepo?: Repository<RouteStats>,
     ) {}
 
     /**
@@ -410,11 +418,42 @@ export class RouteLocationSyncService {
                     'Akıllı Geofence ile otomatik oluşturulan seyahat anısı.',
                 status: RouteStatus.PRIVATE_MEMORY,
                 was_published: false,
-                currency: 'TRY',
-                budget_breakdown: {},
                 is_boosted: this.usersService.isPremiumActive(user),
             });
             targetRoute = await this.routeRepo.save(createdRoute);
+
+            if (this.routeRequirementsRepo) {
+                await this.routeRequirementsRepo.save(
+                    this.routeRequirementsRepo.create({
+                        route_id: targetRoute.id,
+                        departure_country_code: null,
+                        departure_city: null,
+                        adults_count: 1,
+                        children_count: 0,
+                        travelers_count: 1,
+                        accommodation_types: [],
+                        transport_types: [],
+                        is_budget_enabled: true,
+                        currency: 'TRY',
+                        estimated_min_budget: null,
+                        estimated_min_budget_usd: null,
+                        estimated_total_budget: null,
+                        estimated_total_budget_usd: null,
+                        budget_breakdown: {},
+                    }),
+                );
+            }
+
+            if (this.routeStatsRepo) {
+                await this.routeStatsRepo.save(
+                    this.routeStatsRepo.create({
+                        route_id: targetRoute.id,
+                        fork_count: 0,
+                        swipe_right_count: 0,
+                        swipe_left_count: 0,
+                    }),
+                );
+            }
         }
 
         const appendedStops: RouteStop[] = [];

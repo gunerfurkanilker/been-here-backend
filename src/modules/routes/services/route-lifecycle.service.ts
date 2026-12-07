@@ -3,16 +3,22 @@ import {
     ForbiddenException,
     Injectable,
     NotFoundException,
+    Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { RouteStatus, VerificationType } from '../../../common/enums';
+import { resolveAmountToUsd } from '../../../common/utils/currency.util';
+import { calculateForkRewardPoints } from '../../gamification/calculators/fork-reward.calculator';
 import { GamificationService } from '../../gamification/gamification.service';
+import { GeographyService } from '../../geography/geography.service';
 import { PlacesService } from '../../places/places.service';
 import { User } from '../../users/entities/user.entity';
 import { UsersService } from '../../users/users.service';
 import { ForkRouteDto, PublishRouteDto } from '../dto/routes.dto';
+import { RouteRequirements } from '../entities/route-requirements.entity';
+import { RouteStats } from '../entities/route-stats.entity';
 import { RouteStay } from '../entities/route-stay.entity';
 import { RouteStop } from '../entities/route-stop.entity';
 import { Route } from '../entities/route.entity';
@@ -36,6 +42,14 @@ export class RouteLifecycleService {
         private readonly planningMapper: RoutePlanningMapper,
         private readonly quotaPolicy: RouteQuotaPolicy,
         private readonly enrichmentService: RouteEnrichmentService,
+        @Optional()
+        @InjectRepository(RouteRequirements)
+        private readonly routeRequirementsRepo?: Repository<RouteRequirements>,
+        @Optional()
+        @InjectRepository(RouteStats)
+        private readonly routeStatsRepo?: Repository<RouteStats>,
+        @Optional()
+        private readonly geographyService?: GeographyService,
     ) {}
 
     /**
@@ -151,35 +165,11 @@ export class RouteLifecycleService {
         if (dto.planning_mode !== undefined) {
             route.planning_mode = dto.planning_mode;
         }
-        if (dto.selected_seasons !== undefined) {
-            route.selected_seasons = dto.selected_seasons;
-        }
-        if (dto.hemisphere !== undefined) {
-            route.hemisphere = dto.hemisphere;
-        }
-        if (dto.source_modes !== undefined) {
-            route.source_modes = dto.source_modes;
-        }
-        if (dto.added_country_currencies !== undefined) {
-            route.added_country_currencies = dto.added_country_currencies;
-        }
         if (dto.flexible_period !== undefined) {
             route.flexible_period = dto.flexible_period;
         }
         if (dto.date_range_label !== undefined) {
             route.date_range_label = dto.date_range_label;
-        }
-        if (dto.is_budget_enabled !== undefined) {
-            route.is_budget_enabled = dto.is_budget_enabled;
-        }
-        if (dto.currency) {
-            route.currency = dto.currency;
-        }
-        if (dto.estimated_min_budget !== undefined) {
-            route.estimated_min_budget = dto.estimated_min_budget;
-        }
-        if (dto.travelers_count !== undefined) {
-            route.travelers_count = dto.travelers_count;
         }
         if (dto.duration_days !== undefined) {
             route.duration_days = dto.duration_days;
@@ -190,24 +180,81 @@ export class RouteLifecycleService {
                 route.duration_days,
             );
         }
+
+        const existingRequirements = this.routeRequirementsRepo
+            ? await this.routeRequirementsRepo.findOne({
+                  where: { route_id: route.id },
+              })
+            : null;
+
+        const reqEntity: RouteRequirements =
+            existingRequirements ??
+            (this.routeRequirementsRepo
+                ? this.routeRequirementsRepo.create({
+                      route_id: route.id,
+                      departure_country_code: null,
+                      departure_city: null,
+                      adults_count: 1,
+                      children_count: 0,
+                      travelers_count: 1,
+                      accommodation_types: [],
+                      transport_types: [],
+                      is_budget_enabled: true,
+                      currency: 'TRY',
+                      estimated_min_budget: null,
+                      estimated_min_budget_usd: null,
+                      estimated_total_budget: null,
+                      estimated_total_budget_usd: null,
+                      budget_breakdown: {},
+                  })
+                : {
+                      route_id: route.id,
+                      departure_country_code: null,
+                      departure_city: null,
+                      adults_count: 1,
+                      children_count: 0,
+                      travelers_count: 1,
+                      accommodation_types: [],
+                      transport_types: [],
+                      is_budget_enabled: true,
+                      currency: 'TRY',
+                      estimated_min_budget: null,
+                      estimated_min_budget_usd: null,
+                      estimated_total_budget: null,
+                      estimated_total_budget_usd: null,
+                      budget_breakdown: {},
+                  });
+
+        if (dto.is_budget_enabled !== undefined) {
+            reqEntity.is_budget_enabled = dto.is_budget_enabled;
+        }
+        if (dto.currency) {
+            reqEntity.currency = dto.currency;
+        }
+        if (dto.estimated_min_budget !== undefined) {
+            reqEntity.estimated_min_budget = dto.estimated_min_budget;
+        }
+        if (dto.travelers_count !== undefined) {
+            reqEntity.travelers_count = dto.travelers_count;
+        }
         if (dto.estimated_total_budget !== undefined) {
-            route.estimated_total_budget = dto.estimated_total_budget;
+            reqEntity.estimated_total_budget = dto.estimated_total_budget;
         }
         if (dto.budget_breakdown !== undefined) {
-            route.budget_breakdown = dto.budget_breakdown;
+            reqEntity.budget_breakdown = dto.budget_breakdown;
             if (
-                route.estimated_total_budget === null &&
+                reqEntity.estimated_total_budget === null &&
                 Object.keys(dto.budget_breakdown).length > 0
             ) {
-                route.estimated_total_budget = Object.values(
+                reqEntity.estimated_total_budget = Object.values(
                     dto.budget_breakdown,
                 ).reduce((acc, val) => acc + Number(val || 0), 0);
             }
         }
 
         if (
-            route.estimated_total_budget === null &&
-            Object.keys(route.budget_breakdown || {}).length === 0
+            reqEntity.estimated_total_budget === null &&
+            Object.keys(reqEntity.budget_breakdown || {}).length === 0
         ) {
             throw new BadRequestException(
                 'Rotayı yayınlamak için tahmini toplam bütçe veya kategori bazlı bütçe (Smart Expense) girilmelidir.',
@@ -215,26 +262,32 @@ export class RouteLifecycleService {
         }
 
         if (dto.estimated_min_budget_usd !== undefined) {
-            route.estimated_min_budget_usd = dto.estimated_min_budget_usd;
+            reqEntity.estimated_min_budget_usd = dto.estimated_min_budget_usd;
         } else if (
             dto.estimated_min_budget !== undefined ||
             dto.currency !== undefined ||
-            route.estimated_min_budget_usd === null ||
-            route.estimated_min_budget_usd === undefined
+            reqEntity.estimated_min_budget_usd === null ||
+            reqEntity.estimated_min_budget_usd === undefined
         ) {
-            route.estimated_min_budget_usd =
-                await this.quotaPolicy.resolveBudgetUsd(
-                    route.estimated_min_budget ?? null,
-                    route.currency,
-                );
+            reqEntity.estimated_min_budget_usd = await resolveAmountToUsd(
+                reqEntity.estimated_min_budget ?? null,
+                reqEntity.currency,
+                { rateProvider: this.geographyService },
+            );
         }
 
-        route.estimated_total_budget_usd =
-            await this.quotaPolicy.resolveBudgetUsd(
-                route.estimated_total_budget,
-                route.currency,
-                dto.estimated_total_budget_usd,
-            );
+        reqEntity.estimated_total_budget_usd = await resolveAmountToUsd(
+            reqEntity.estimated_total_budget,
+            reqEntity.currency,
+            {
+                explicitUsd: dto.estimated_total_budget_usd,
+                rateProvider: this.geographyService,
+            },
+        );
+
+        if (this.routeRequirementsRepo) {
+            await this.routeRequirementsRepo.save(reqEntity);
+        }
 
         // Kullanıcı öne çıkarılan 5 görseli seçtiyse kaydet; seçmediyse duraklardaki ilk 5 fotoğrafı otomatik slider görseli yap
         if (dto.featured_media_urls && dto.featured_media_urls.length > 0) {
@@ -271,11 +324,27 @@ export class RouteLifecycleService {
         route.is_boosted = this.usersService.isPremiumActive(user);
         const saved = await this.routeRepo.save(route);
 
+        if (this.routeStatsRepo) {
+            const existingStats = await this.routeStatsRepo.findOne({
+                where: { route_id: saved.id },
+            });
+            if (!existingStats) {
+                await this.routeStatsRepo.save(
+                    this.routeStatsRepo.create({
+                        route_id: saved.id,
+                        fork_count: 0,
+                        swipe_right_count: 0,
+                        swipe_left_count: 0,
+                    }),
+                );
+            }
+        }
+
         if (!wasAlreadyPublished) {
             // Kalem kalem bütçe (budget_breakdown içinde en az 2 pozitif kalem) girene ekstra +20 detay bonusu (toplam 50p),
             // sadece genel toplam bütçe girene +30 puan verilir.
             const validBreakdownEntries = Object.values(
-                route.budget_breakdown || {},
+                reqEntity.budget_breakdown || {},
             ).filter((val) => Number(val) > 0).length;
             const publishRewardPoints = validBreakdownEntries >= 2 ? 50 : 30;
 
@@ -437,49 +506,65 @@ export class RouteLifecycleService {
         }
 
         // Hedef rotada ilk kez bir kaynaktan mekan çekildiyse referans olarak kaydet
-        // Ayrıca çekilen duraklardan daha önce sola kaydırılmış olan varsa dismissed_place_ids listesinden temizle
-        const addedPlaceIdSet = new Set(stopsToAdd.map((s) => s.place_id));
-        const previousDismissed = Array.isArray(targetRoute.dismissed_place_ids)
-            ? targetRoute.dismissed_place_ids
-            : [];
-        const updatedDismissed = previousDismissed.filter(
-            (id) => !addedPlaceIdSet.has(id),
-        );
-        const dismissedChanged =
-            updatedDismissed.length !== previousDismissed.length;
-
-        if (
-            (!targetRoute.forked_from_route_id && stopsToAdd.length > 0) ||
-            dismissedChanged
-        ) {
-            if (!targetRoute.forked_from_route_id && stopsToAdd.length > 0) {
-                targetRoute.forked_from_route_id = sourceRoute.id;
-            }
-            if (dismissedChanged) {
-                targetRoute.dismissed_place_ids = updatedDismissed;
-            }
+        if (!targetRoute.forked_from_route_id && stopsToAdd.length > 0) {
+            targetRoute.forked_from_route_id = sourceRoute.id;
             await this.routeRepo.save(targetRoute);
         }
 
         // Kademeli puan (Delta) ve tekil fork_count = 1 kontrolü
         if (stopsToAdd.length > 0) {
-            if (previousForkedFromThisSourceCount === 0) {
-                await this.routeRepo.increment(
-                    { id: sourceRoute.id },
-                    'fork_count',
-                    1,
-                );
+            if (
+                previousForkedFromThisSourceCount === 0 &&
+                this.routeStatsRepo
+            ) {
+                const existingStats = await this.routeStatsRepo.findOne({
+                    where: { route_id: sourceRoute.id },
+                });
+                if (!existingStats) {
+                    await this.routeStatsRepo.save(
+                        this.routeStatsRepo.create({
+                            route_id: sourceRoute.id,
+                            fork_count: 1,
+                            swipe_right_count: 0,
+                            swipe_left_count: 0,
+                        }),
+                    );
+                } else {
+                    await this.routeStatsRepo.increment(
+                        { route_id: sourceRoute.id },
+                        'fork_count',
+                        1,
+                    );
+                }
             }
 
             if (sourceRoute.user_id !== user.id) {
-                const previousPoints =
-                    this.quotaPolicy.calculateForkRewardPoints(
-                        previousForkedFromThisSourceCount,
-                    );
-                const newTotalPoints =
-                    this.quotaPolicy.calculateForkRewardPoints(
-                        previousForkedFromThisSourceCount + stopsToAdd.length,
-                    );
+                const forkRewardTiers = {
+                    tier1Points: this.configService.get<number>(
+                        'quotas.forkRewardTier1Points',
+                        5,
+                    ),
+                    tier2Points: this.configService.get<number>(
+                        'quotas.forkRewardTier2Points',
+                        15,
+                    ),
+                    tier3Points: this.configService.get<number>(
+                        'quotas.forkRewardTier3Points',
+                        25,
+                    ),
+                    bonusPerExtraStop: this.configService.get<number>(
+                        'quotas.forkRewardBonusPerExtraStop',
+                        2,
+                    ),
+                };
+                const previousPoints = calculateForkRewardPoints(
+                    previousForkedFromThisSourceCount,
+                    forkRewardTiers,
+                );
+                const newTotalPoints = calculateForkRewardPoints(
+                    previousForkedFromThisSourceCount + stopsToAdd.length,
+                    forkRewardTiers,
+                );
                 const deltaPoints = newTotalPoints - previousPoints;
 
                 if (deltaPoints > 0) {

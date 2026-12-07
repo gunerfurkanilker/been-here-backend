@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { User } from '../users/entities/user.entity';
 import { Place } from '../places/entities/place.entity';
 import { Route } from '../routes/entities/route.entity';
+import { RouteStats } from '../routes/entities/route-stats.entity';
 import { RouteStop } from '../routes/entities/route-stop.entity';
 import { GeographyModule } from '../geography/geography.module';
 import { UserRegionalScore } from './entities/user-regional-score.entity';
@@ -15,6 +16,7 @@ import { GamificationController } from './gamification.controller';
             User,
             Place,
             Route,
+            RouteStats,
             RouteStop,
             UserRegionalScore,
         ]),

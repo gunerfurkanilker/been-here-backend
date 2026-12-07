@@ -2,21 +2,26 @@ import {
     ForbiddenException,
     Injectable,
     NotFoundException,
+    Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { Repository } from 'typeorm';
 import { RoutePlanningMode, VerificationType } from '../../../common/enums';
+import {
+    deduplicateArray,
+    normalizeNullableText,
+} from '../../../common/utils/normalization.util';
+import { MediaQuotaPolicy } from '../../media/policies/media-quota.policy';
 import { Place } from '../../places/entities/place.entity';
 import { PlacesService } from '../../places/places.service';
 import { User } from '../../users/entities/user.entity';
 import {
     CreateRouteStayInputDto,
     CreateRouteStopInputDto,
-    DismissPlaceInRouteDto,
-    RestoreDismissedPlaceDto,
     SyncRouteDayPlanDto,
     UpdateRouteStopDto,
 } from '../dto/routes.dto';
+import { RouteRequirements } from '../entities/route-requirements.entity';
 import { RouteStay } from '../entities/route-stay.entity';
 import { RouteStop } from '../entities/route-stop.entity';
 import { Route } from '../entities/route.entity';
@@ -39,6 +44,11 @@ export class RouteStopsService {
         private readonly planningMapper: RoutePlanningMapper,
         private readonly quotaPolicy: RouteQuotaPolicy,
         private readonly enrichmentService: RouteEnrichmentService,
+        @Optional()
+        @InjectRepository(RouteRequirements)
+        private readonly routeRequirementsRepo?: Repository<RouteRequirements>,
+        @Optional()
+        private readonly mediaQuotaPolicy?: MediaQuotaPolicy,
     ) {}
 
     /**
@@ -251,40 +261,64 @@ export class RouteStopsService {
             );
         }
 
-        if (dto.departure_country_code !== undefined) {
-            route.departure_country_code =
-                this.planningMapper.normalizeDepartureCountryCode(
+        await this.routeRepo.save(route);
+
+        const hasRequirementUpdate =
+            dto.departure_country_code !== undefined ||
+            dto.departure_city !== undefined ||
+            dto.accommodation_types !== undefined ||
+            dto.transport_types !== undefined;
+
+        if (hasRequirementUpdate && this.routeRequirementsRepo) {
+            const existingRequirements =
+                await this.routeRequirementsRepo.findOne({
+                    where: { route_id: route.id },
+                });
+            const reqEntity =
+                existingRequirements ??
+                this.routeRequirementsRepo.create({
+                    route_id: route.id,
+                    departure_country_code: null,
+                    departure_city: null,
+                    adults_count: 1,
+                    children_count: 0,
+                    travelers_count: 1,
+                    accommodation_types: [],
+                    transport_types: [],
+                    is_budget_enabled: true,
+                    currency: 'TRY',
+                    estimated_min_budget: null,
+                    estimated_min_budget_usd: null,
+                    estimated_total_budget: null,
+                    estimated_total_budget_usd: null,
+                    budget_breakdown: {},
+                });
+
+            if (dto.departure_country_code !== undefined) {
+                reqEntity.departure_country_code = normalizeNullableText(
                     dto.departure_country_code,
+                    { uppercase: true },
                 );
-        }
-        if (dto.departure_city !== undefined) {
-            route.departure_city = this.planningMapper.normalizeDepartureCity(
-                dto.departure_city,
-            );
-        }
-        if (dto.accommodation_types !== undefined) {
-            route.accommodation_types =
-                this.planningMapper.deduplicateEnumArray(
+            }
+            if (dto.departure_city !== undefined) {
+                reqEntity.departure_city = normalizeNullableText(
+                    dto.departure_city,
+                );
+            }
+            if (dto.accommodation_types !== undefined) {
+                reqEntity.accommodation_types = deduplicateArray(
                     dto.accommodation_types,
                 );
-        }
-        if (dto.transport_types !== undefined) {
-            route.transport_types = this.planningMapper.deduplicateEnumArray(
-                dto.transport_types,
-            );
+            }
+            if (dto.transport_types !== undefined) {
+                reqEntity.transport_types = deduplicateArray(
+                    dto.transport_types,
+                );
+            }
+
+            await this.routeRequirementsRepo.save(reqEntity);
         }
 
-        if (
-            Array.isArray(route.dismissed_place_ids) &&
-            route.dismissed_place_ids.length > 0 &&
-            uniqueIncomingPlaceIds.size > 0
-        ) {
-            route.dismissed_place_ids = route.dismissed_place_ids.filter(
-                (id) => !uniqueIncomingPlaceIds.has(id),
-            );
-        }
-
-        await this.routeRepo.save(route);
         return this.enrichmentService.getRouteDetails(route.id, user);
     }
 
@@ -321,7 +355,7 @@ export class RouteStopsService {
         );
 
         const mediaUrls = dto.media_urls ?? [];
-        this.quotaPolicy.validateStopMediaViaService(
+        this.mediaQuotaPolicy?.validateStopMediaQuota(
             user,
             mediaUrls,
             existingPhotosCount,
@@ -348,17 +382,6 @@ export class RouteStopsService {
 
         const savedStop = await this.stopRepo.save(stop);
 
-        // Eğer mekan daha önce sola kaydırılanlar (dismissed_place_ids) listesindeyse oradan çıkar
-        if (
-            Array.isArray(route.dismissed_place_ids) &&
-            route.dismissed_place_ids.includes(dto.place_id)
-        ) {
-            route.dismissed_place_ids = route.dismissed_place_ids.filter(
-                (id) => id !== dto.place_id,
-            );
-            await this.routeRepo.save(route);
-        }
-
         if (dto.selected_vibes && dto.selected_vibes.length > 0) {
             await this.placesService.addCommunityVibes(dto.place_id, {
                 vibes: dto.selected_vibes,
@@ -382,87 +405,8 @@ export class RouteStopsService {
     }
 
     /**
-     * Rota oluşturma akışında sola kaydırılan (pas geçilen) bir mekanı rotanın `dismissed_place_ids` listesine kaydeder.
-     * Böylece başka bir gezginin rotasına geçildiğinde aynı mekan tekrar gösterilmez; kullanıcı fikrini değiştirirse bu listeden rotaya ekleyebilir.
-     */
-    async dismissPlaceInRoute(
-        user: User,
-        routeId: string,
-        dto: DismissPlaceInRouteDto,
-    ) {
-        const route = await this.routeRepo.findOne({ where: { id: routeId } });
-        if (!route) {
-            throw new NotFoundException('Rota bulunamadı.');
-        }
-        if (route.user_id !== user.id) {
-            throw new ForbiddenException('Bu rotayı düzenleme yetkiniz yok.');
-        }
-
-        const currentDismissed = Array.isArray(route.dismissed_place_ids)
-            ? route.dismissed_place_ids
-            : [];
-        if (!currentDismissed.includes(dto.place_id)) {
-            route.dismissed_place_ids = [...currentDismissed, dto.place_id];
-            await this.routeRepo.save(route);
-        }
-
-        return {
-            route_id: route.id,
-            dismissed_place_ids: route.dismissed_place_ids,
-            count: route.dismissed_place_ids.length,
-        };
-    }
-
-    /**
-     * Bu rota oluşturulurken sola kaydırılmış (pas geçilmiş) mekanların detaylı listesini döner.
-     */
-    async getDismissedPlaces(user: User, routeId: string) {
-        const route = await this.routeRepo.findOne({ where: { id: routeId } });
-        if (!route) {
-            throw new NotFoundException('Rota bulunamadı.');
-        }
-        if (route.user_id !== user.id) {
-            throw new ForbiddenException(
-                'Bu rotanın pas geçilen mekanlarını görüntüleme yetkiniz yok.',
-            );
-        }
-
-        const dismissedIds = Array.isArray(route.dismissed_place_ids)
-            ? route.dismissed_place_ids
-            : [];
-        const places =
-            dismissedIds.length > 0
-                ? await this.placeRepo.find({ where: { id: In(dismissedIds) } })
-                : [];
-
-        return {
-            route_id: route.id,
-            dismissed_place_ids: dismissedIds,
-            places,
-            count: places.length,
-        };
-    }
-
-    /**
-     * Kullanıcının daha önce sola kaydırdığı (pas geçtiği) bir mekanla ilgili fikrini değiştirip
-     * rotasına durak (RouteStop) olarak eklemesini sağlar.
-     */
-    async restoreDismissedPlaceToRoute(
-        user: User,
-        routeId: string,
-        placeId: string,
-        dto?: RestoreDismissedPlaceDto,
-    ) {
-        return this.addStopToRoute(user, routeId, {
-            place_id: placeId,
-            day_number: dto?.day_number,
-            order_index: dto?.order_index,
-        });
-    }
-
-    /**
      * Mevcut bir durağı (sıra, gün, yorum, puan veya medya) günceller.
-     * Hem taslak kotasını (enforceDraftRouteQuota) hem de MediaService üzerinden fotoğraf/video kotasını denetler.
+     * Hem taslak kotasını (enforceDraftRouteQuota) hem de MediaQuotaPolicy üzerinden fotoğraf/video kotasını denetler.
      */
     async updateRouteStop(
         user: User,
@@ -493,7 +437,7 @@ export class RouteStopsService {
                 .filter((s) => s.id !== stopId)
                 .reduce((sum, s) => sum + (s.media_urls?.length ?? 0), 0);
 
-            this.quotaPolicy.validateStopMediaViaService(
+            this.mediaQuotaPolicy?.validateStopMediaQuota(
                 user,
                 dto.media_urls,
                 otherStopsPhotosCount,

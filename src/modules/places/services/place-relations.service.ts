@@ -4,6 +4,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { RouteStatus } from '../../../common/enums';
 import { Route } from '../../routes/entities/route.entity';
+import { RouteStats } from '../../routes/entities/route-stats.entity';
 import { RouteStop } from '../../routes/entities/route-stop.entity';
 import { User } from '../../users/entities/user.entity';
 import { PlaceRelatedRoutesQueryDto } from '../dto/places.dto';
@@ -164,6 +165,15 @@ export class PlaceRelationsService {
         const qb = this.routeRepo
             .createQueryBuilder('route')
             .innerJoin(User, 'creator', 'creator.id = route.user_id')
+            .leftJoin(
+                RouteStats,
+                'route_stats',
+                'route_stats.route_id = route.id',
+            )
+            .addSelect([
+                'route_stats.fork_count',
+                'route_stats.swipe_right_count',
+            ])
             .where('route.id IN (:...candidateRouteIds)', { candidateRouteIds })
             .andWhere('route.status = :status', {
                 status: RouteStatus.PUBLISHED,
@@ -172,8 +182,8 @@ export class PlaceRelationsService {
                 shadowbanThreshold,
             })
             .orderBy('route.is_boosted', 'DESC')
-            .addOrderBy('route.fork_count', 'DESC')
-            .addOrderBy('route.swipe_right_count', 'DESC')
+            .addOrderBy('route_stats.fork_count', 'DESC', 'NULLS LAST')
+            .addOrderBy('route_stats.swipe_right_count', 'DESC', 'NULLS LAST')
             .addOrderBy('route.created_at', 'DESC')
             .skip(offset)
             .take(limit);
