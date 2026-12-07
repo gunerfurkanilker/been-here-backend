@@ -16,7 +16,7 @@ import {
     DEFAULT_GEMINI_AI_OVERVIEW_MODEL,
     WIKIPEDIA_MISS_TTL_MS,
     UNTRANSLATED_SUMMARY_TTL_MS,
-    WIKIPEDIA_DEEPL_OVERVIEW_MODEL,
+    WIKIPEDIA_TRANSLATED_OVERVIEW_MODEL,
     WIKIPEDIA_OVERVIEW_MODEL,
 } from '../constants/places.constants';
 import {
@@ -26,12 +26,12 @@ import {
     PlaceAiOverviewSource,
 } from '../entities/place.entity';
 import { PlaceEnrichmentMapper } from '../mappers/place-enrichment.mapper';
-import { DeepLTranslationService } from './deepl-translation.service';
 import {
     PlaceWikipediaSummaryService,
     WikipediaPlaceSummary,
     WikipediaRateLimitedError,
 } from './place-wikipedia-summary.service';
+import { LibreTranslateTranslationService } from './libretranslate-translation.service';
 import {
     PlaceAiOverviewResponse,
     PlaceAiOverviewUnavailableReason,
@@ -47,7 +47,7 @@ export class PlaceAiOverviewService {
     /** Wikipedia'da karşılığı bulunamayan mekan+dil için tekrar sorgu yapmama süresi (bellek içi). */
     private readonly wikipediaMissUntil = new Map<string, number>();
     /**
-     * Çevrilemeyen (DeepL key yok / kota / hata) yedek dil özetleri: DB'ye kalıcı yazılmaz,
+     * Çevrilemeyen (LibreTranslate ayarlı değil / erişilemiyor / hata) yedek dil özetleri: DB'ye kalıcı yazılmaz,
      * Wikipedia'ya tekrar gitmemek için kısa süre bellekte tutulur; süre içinde çeviri tekrar denenir.
      */
     private readonly untranslatedSummaries = new Map<
@@ -55,7 +55,7 @@ export class PlaceAiOverviewService {
         { summary: WikipediaPlaceSummary; until: number }
     >();
     private readonly wikipediaSummary: PlaceWikipediaSummaryService;
-    private readonly translator: DeepLTranslationService;
+    private readonly translator: LibreTranslateTranslationService;
 
     constructor(
         @InjectRepository(Place)
@@ -63,12 +63,12 @@ export class PlaceAiOverviewService {
         private readonly configService: ConfigService,
         private readonly enrichmentMapper: PlaceEnrichmentMapper,
         @Optional() wikipediaSummary?: PlaceWikipediaSummaryService,
-        @Optional() translator?: DeepLTranslationService,
+        @Optional() translator?: LibreTranslateTranslationService,
     ) {
         this.wikipediaSummary =
             wikipediaSummary ?? new PlaceWikipediaSummaryService(configService);
         this.translator =
-            translator ?? new DeepLTranslationService(configService);
+            translator ?? new LibreTranslateTranslationService(configService);
     }
 
     /**
@@ -217,7 +217,7 @@ export class PlaceAiOverviewService {
             return this.persistOverviewEntry(place, lang, baseEntry);
         }
 
-        // Yedek dilden (en.wikipedia) gelen özet: istek diline DeepL ile çevrilip kalıcı kaydedilir.
+        // Yedek dilden (en.wikipedia) gelen özet: istek diline LibreTranslate ile çevrilip kalıcı kaydedilir.
         const translation = await this.translator.translate(
             summary.extract,
             summary.lang,
@@ -228,14 +228,14 @@ export class PlaceAiOverviewService {
             return this.persistOverviewEntry(place, lang, {
                 ...baseEntry,
                 summary: translation.text,
-                model: WIKIPEDIA_DEEPL_OVERVIEW_MODEL,
+                model: WIKIPEDIA_TRANSLATED_OVERVIEW_MODEL,
                 translated_from: summary.lang,
             });
         }
 
         // Çeviri yapılamadı: yedek dildeki özet gösterilir ama DB'ye kalıcı yazılmaz,
-        // böylece DeepL tekrar kullanılabilir olduğunda çeviri yapılıp kaydedilir.
-        if (translation.reason !== 'NO_API_KEY') {
+        // böylece çeviri servisi tekrar kullanılabilir olduğunda çeviri yapılıp kaydedilir.
+        if (translation.reason !== 'NOT_CONFIGURED') {
             this.logger.warn(
                 `Could not translate Wikipedia overview for place ${place.id} (${summary.lang} -> ${targetLang}): ${translation.reason}. Serving untranslated text without caching.`,
             );

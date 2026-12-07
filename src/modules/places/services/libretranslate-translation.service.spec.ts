@@ -1,79 +1,102 @@
 import { ConfigService } from '@nestjs/config';
 import { Place } from '../entities/place.entity';
 import { PlaceEnrichmentMapper } from '../mappers/place-enrichment.mapper';
-import { DeepLTranslationService } from './deepl-translation.service';
+import { LibreTranslateTranslationService } from './libretranslate-translation.service';
 import { PlaceAiOverviewService } from './place-ai-overview.service';
 import { PlaceWikipediaSummaryService } from './place-wikipedia-summary.service';
 
-class FakeDeepL extends DeepLTranslationService {
+class FakeLibreTranslate extends LibreTranslateTranslationService {
     public readonly calls: { url: string; body: Record<string, unknown> }[] =
         [];
     constructor(
-        apiKey: string,
-        private readonly respond: () => Response,
+        config: { url?: string; apiKey?: string },
+        private readonly respond: () => Response | Promise<Response>,
     ) {
-        super(new ConfigService({ placeOverview: { deeplApiKey: apiKey } }));
+        super(
+            new ConfigService({
+                placeOverview: {
+                    libreTranslateUrl: config.url ?? '',
+                    libreTranslateApiKey: config.apiKey ?? '',
+                },
+            }),
+        );
     }
     protected override post(
         url: string,
-        params: { apiKey: string; body: Record<string, unknown> },
+        body: Record<string, unknown>,
     ): Promise<Response> {
-        this.calls.push({ url, body: params.body });
+        this.calls.push({ url, body });
         return Promise.resolve(this.respond());
     }
 }
 
 const ok = (text: string) =>
-    new Response(JSON.stringify({ translations: [{ text }] }), {
-        status: 200,
-    });
+    new Response(JSON.stringify({ translatedText: text }), { status: 200 });
 
-describe('DeepLTranslationService', () => {
-    beforeEach(() => DeepLTranslationService.resetForTests());
+describe('LibreTranslateTranslationService', () => {
+    beforeEach(() => LibreTranslateTranslationService.resetForTests());
 
-    it('uses api-free.deepl.com for ":fx" keys and maps tr -> TR', async () => {
-        const deepl = new FakeDeepL('abc:fx', () => ok('Merhaba'));
-        const result = await deepl.translate('Hello', 'en', 'tr');
+    it('posts to {LIBRETRANSLATE_URL}/translate with base language codes and the optional api_key', async () => {
+        const lt = new FakeLibreTranslate(
+            { url: 'http://localhost:5000/', apiKey: 'secret' },
+            () => ok('Merhaba'),
+        );
+        const result = await lt.translate('Hello', 'en', 'tr-TR');
 
         expect(result).toEqual({ ok: true, text: 'Merhaba' });
-        expect(deepl.calls[0].url).toBe(
-            'https://api-free.deepl.com/v2/translate',
-        );
-        expect(deepl.calls[0].body).toEqual({
-            text: ['Hello'],
-            source_lang: 'EN',
-            target_lang: 'TR',
+        expect(lt.calls[0]).toEqual({
+            url: 'http://localhost:5000/translate',
+            body: {
+                q: 'Hello',
+                source: 'en',
+                target: 'tr',
+                format: 'text',
+                api_key: 'secret',
+            },
         });
     });
 
-    it('returns NO_API_KEY without calling DeepL when the key is missing', async () => {
-        const deepl = new FakeDeepL('', () => ok('x'));
-        expect(await deepl.translate('Hello', 'en', 'tr')).toEqual({
+    it('returns NOT_CONFIGURED without calling anything when LIBRETRANSLATE_URL is empty', async () => {
+        const lt = new FakeLibreTranslate({}, () => ok('x'));
+        expect(await lt.translate('Hello', 'en', 'tr')).toEqual({
             ok: false,
-            reason: 'NO_API_KEY',
+            reason: 'NOT_CONFIGURED',
         });
-        expect(deepl.calls).toHaveLength(0);
+        expect(lt.calls).toHaveLength(0);
     });
 
-    it('after HTTP 456 (quota exceeded) stops calling DeepL for a while', async () => {
-        const deepl = new FakeDeepL(
-            'abc:fx',
-            () => new Response('', { status: 456 }),
+    it('returns UNSUPPORTED_LANG when the language is not loaded (HTTP 400)', async () => {
+        const lt = new FakeLibreTranslate(
+            { url: 'http://lt:5000' },
+            () =>
+                new Response(JSON.stringify({ error: 'de is not supported' }), {
+                    status: 400,
+                }),
         );
-        expect(await deepl.translate('Hello', 'en', 'tr')).toEqual({
+        expect(await lt.translate('Hello', 'en', 'de')).toEqual({
             ok: false,
-            reason: 'QUOTA_EXCEEDED',
+            reason: 'UNSUPPORTED_LANG',
         });
-        expect(await deepl.translate('Hello', 'en', 'tr')).toEqual({
+    });
+
+    it('when the server is unreachable, pauses for a while instead of timing out on every request', async () => {
+        const lt = new FakeLibreTranslate({ url: 'http://lt:5000' }, () =>
+            Promise.reject(new Error('ECONNREFUSED')),
+        );
+        expect(await lt.translate('Hello', 'en', 'tr')).toEqual({
             ok: false,
-            reason: 'QUOTA_EXCEEDED',
+            reason: 'UNREACHABLE',
         });
-        expect(deepl.calls).toHaveLength(1);
+        expect(await lt.translate('Hello', 'en', 'tr')).toEqual({
+            ok: false,
+            reason: 'UNREACHABLE',
+        });
+        expect(lt.calls).toHaveLength(1);
     });
 });
 
-describe('PlaceAiOverviewService: en.wikipedia fallback + DeepL translation', () => {
-    beforeEach(() => DeepLTranslationService.resetForTests());
+describe('PlaceAiOverviewService: en.wikipedia fallback + LibreTranslate', () => {
+    beforeEach(() => LibreTranslateTranslationService.resetForTests());
 
     const makePlace = (): Place =>
         ({
@@ -92,7 +115,10 @@ describe('PlaceAiOverviewService: en.wikipedia fallback + DeepL translation', ()
         url: 'https://en.wikipedia.org/wiki/Puerstner',
     };
 
-    const setup = (respond: () => Response, apiKey = 'abc:fx') => {
+    const setup = (
+        respond: () => Response | Promise<Response>,
+        url = 'http://localhost:5000',
+    ) => {
         const place = makePlace();
         const placeRepo = {
             findOne: jest.fn().mockResolvedValue(place),
@@ -104,19 +130,19 @@ describe('PlaceAiOverviewService: en.wikipedia fallback + DeepL translation', ()
         const findSpy = jest
             .spyOn(wikipedia, 'findPlaceSummary')
             .mockResolvedValue(englishSummary);
-        const deepl = new FakeDeepL(apiKey, respond);
+        const translator = new FakeLibreTranslate({ url }, respond);
         const service = new PlaceAiOverviewService(
             placeRepo as never,
             new ConfigService({}),
             new PlaceEnrichmentMapper(),
             wikipedia,
-            deepl,
+            translator,
         );
-        return { place, placeRepo, findSpy, deepl, service };
+        return { place, placeRepo, findSpy, translator, service };
     };
 
-    it('translates the English summary to tr, stores it under "tr", and serves later calls from DB without DeepL', async () => {
-        const { place, placeRepo, findSpy, deepl, service } = setup(() =>
+    it('translates the English summary to tr, stores it under "tr", and serves later calls from DB without translating again', async () => {
+        const { place, placeRepo, findSpy, translator, service } = setup(() =>
             ok('Puerstner, Viyana’da geleneksel bir restorandır.'),
         );
 
@@ -126,7 +152,7 @@ describe('PlaceAiOverviewService: en.wikipedia fallback + DeepL translation', ()
             cached: false,
             lang: 'tr',
             summary: 'Puerstner, Viyana’da geleneksel bir restorandır.',
-            model: 'wikipedia+deepl',
+            model: 'wikipedia+libretranslate',
             translated_from: 'en',
             sources: [
                 {
@@ -140,13 +166,13 @@ describe('PlaceAiOverviewService: en.wikipedia fallback + DeepL translation', ()
 
         const second = await service.getPlaceAiOverview('place-vienna', 'tr');
         expect(second).toMatchObject({ cached: true, translated_from: 'en' });
-        expect(deepl.calls).toHaveLength(1);
+        expect(translator.calls).toHaveLength(1);
         expect(findSpy).toHaveBeenCalledTimes(1);
     });
 
-    it('when DeepL fails, shows the English text (content_lang: en) without saving, and retries translation on the next call without re-querying Wikipedia', async () => {
+    it('when translation fails, shows the English text (content_lang: en) without saving, and retries translation on the next call without re-querying Wikipedia', async () => {
         let fail = true;
-        const { placeRepo, findSpy, deepl, service } = setup(() =>
+        const { placeRepo, findSpy, translator, service } = setup(() =>
             fail
                 ? new Response('', { status: 500 })
                 : ok('Puerstner, Viyana’da bir restorandır.'),
@@ -169,11 +195,11 @@ describe('PlaceAiOverviewService: en.wikipedia fallback + DeepL translation', ()
         });
         expect(placeRepo.save).toHaveBeenCalledTimes(1);
         expect(findSpy).toHaveBeenCalledTimes(1);
-        expect(deepl.calls).toHaveLength(2);
+        expect(translator.calls).toHaveLength(2);
     });
 
-    it('without DEEPL_API_KEY shows the English text and does not save it', async () => {
-        const { placeRepo, deepl, service } = setup(() => ok('x'), '');
+    it('without LIBRETRANSLATE_URL shows the English text and does not save it', async () => {
+        const { placeRepo, translator, service } = setup(() => ok('x'), '');
 
         const result = await service.getPlaceAiOverview('place-vienna', 'tr');
 
@@ -182,7 +208,7 @@ describe('PlaceAiOverviewService: en.wikipedia fallback + DeepL translation', ()
             content_lang: 'en',
             summary: englishSummary.extract,
         });
-        expect(deepl.calls).toHaveLength(0);
+        expect(translator.calls).toHaveLength(0);
         expect(placeRepo.save).not.toHaveBeenCalled();
     });
 });
