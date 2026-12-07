@@ -8,10 +8,7 @@ import { PlaceEnrichmentMapper } from '../../places/mappers/place-enrichment.map
 import { PlaceCandidatePolicy } from '../../places/policies/place-candidate.policy';
 import { PlaceGoogleSyncService } from '../../places/services/place-google-sync.service';
 import { DiscoveryDeckGoogleSearchDto } from '../dto/routes.dto';
-import {
-    DISCOVERY_DECK_GOOGLE_SEARCH_MAX_LOCATIONS,
-    RouteDiscoveryDeckService,
-} from './route-discovery-deck.service';
+import { RouteDiscoveryDeckService } from './route-discovery-deck.service';
 
 function makePlace(overrides: Partial<Place>): Place {
     return {
@@ -50,33 +47,33 @@ describe('Discovery deck manual search — Google Places in selected locations',
         jest.restoreAllMocks();
     });
 
-    it('validates query length and requires at least one location', async () => {
+    it('validates query length and requires at least one country', async () => {
         const tooShort = plainToInstance(DiscoveryDeckGoogleSearchDto, {
             q: 'ab',
-            locations: [{ country_code: 'DE' }],
+            country_codes: ['DE'],
         });
         expect((await validate(tooShort)).length).toBeGreaterThan(0);
 
         const noLocations = plainToInstance(DiscoveryDeckGoogleSearchDto, {
             q: 'Louvre',
-            locations: [],
+            country_codes: [],
         });
         expect((await validate(noLocations)).length).toBeGreaterThan(0);
 
         const badCode = plainToInstance(DiscoveryDeckGoogleSearchDto, {
             q: 'Louvre',
-            locations: [{ country_code: 'FRA' }],
+            country_codes: ['FRA'],
         });
         expect((await validate(badCode)).length).toBeGreaterThan(0);
 
         const ok = plainToInstance(DiscoveryDeckGoogleSearchDto, {
             q: 'Louvre',
-            locations: [{ country_code: 'FR', city: 'Paris' }],
+            country_codes: ['FR', 'DE'],
         });
         expect(await validate(ok)).toHaveLength(0);
     });
 
-    it('searches once per location with country-scoped options and returns deck items', async () => {
+    it('searches once per selected country with country-scoped options and returns deck items', async () => {
         const fetchAndUpsertFromGoogle = jest
             .fn()
             .mockImplementation(
@@ -107,11 +104,7 @@ describe('Discovery deck manual search — Google Places in selected locations',
         const result = await service.searchGooglePlacesForDeck({
             q: ' Louvre ',
             lang: 'tr',
-            locations: [
-                { country_code: 'de' },
-                { country_code: 'FR', city: 'Paris' },
-                { country_code: 'FR', city: 'paris' },
-            ],
+            country_codes: ['de', 'FR', 'fr'],
         });
 
         expect(fetchAndUpsertFromGoogle).toHaveBeenCalledTimes(2);
@@ -126,7 +119,7 @@ describe('Discovery deck manual search — Google Places in selected locations',
         );
         expect(fetchAndUpsertFromGoogle).toHaveBeenNthCalledWith(
             2,
-            expect.objectContaining({ query: 'Louvre Paris, Fransa' }),
+            expect.objectContaining({ query: 'Louvre Fransa' }),
             {
                 regionCode: 'FR',
                 allowedCountryCodes: ['FR'],
@@ -134,11 +127,10 @@ describe('Discovery deck manual search — Google Places in selected locations',
             },
         );
 
-        expect(result.searched_locations).toEqual([
-            { country_code: 'DE', city: null, label: 'Almanya' },
-            { country_code: 'FR', city: 'Paris', label: 'Paris' },
+        expect(result.searched_countries).toEqual([
+            { country_code: 'DE', label: 'Almanya' },
+            { country_code: 'FR', label: 'Fransa' },
         ]);
-        expect(result.skipped_locations_count).toBe(0);
         expect(result.items.map((i) => i.id)).toEqual(['louvre']);
         expect(result.items[0]).toMatchObject({
             name: 'Louvre Müzesi',
@@ -149,22 +141,18 @@ describe('Discovery deck manual search — Google Places in selected locations',
         });
     });
 
-    it(`caps Google calls at ${DISCOVERY_DECK_GOOGLE_SEARCH_MAX_LOCATIONS} locations and reports skipped ones`, async () => {
+    it('searches every selected country without a cap', async () => {
         const fetchAndUpsertFromGoogle = jest.fn().mockResolvedValue([]);
         const service = makeDeckService({ fetchAndUpsertFromGoogle });
         const codes = ['DE', 'FR', 'IT', 'ES', 'PT', 'NL', 'BE'];
 
         const result = await service.searchGooglePlacesForDeck({
             q: 'Museum',
-            locations: codes.map((country_code) => ({ country_code })),
+            country_codes: codes,
         });
 
-        expect(fetchAndUpsertFromGoogle).toHaveBeenCalledTimes(
-            DISCOVERY_DECK_GOOGLE_SEARCH_MAX_LOCATIONS,
-        );
-        expect(result.skipped_locations_count).toBe(
-            codes.length - DISCOVERY_DECK_GOOGLE_SEARCH_MAX_LOCATIONS,
-        );
+        expect(fetchAndUpsertFromGoogle).toHaveBeenCalledTimes(codes.length);
+        expect(result.searched_countries).toHaveLength(codes.length);
         expect(result.items).toEqual([]);
     });
 
@@ -178,7 +166,7 @@ describe('Discovery deck manual search — Google Places in selected locations',
         });
         const result = await partial.searchGooglePlacesForDeck({
             q: 'Louvre',
-            locations: [{ country_code: 'DE' }, { country_code: 'FR' }],
+            country_codes: ['DE', 'FR'],
         });
         expect(result.items.map((i) => i.id)).toEqual(['ok']);
 
@@ -188,7 +176,7 @@ describe('Discovery deck manual search — Google Places in selected locations',
         await expect(
             allFail.searchGooglePlacesForDeck({
                 q: 'Louvre',
-                locations: [{ country_code: 'DE' }],
+                country_codes: ['DE'],
             }),
         ).rejects.toBe(failing);
     });
@@ -269,7 +257,7 @@ describe('Discovery deck manual search — Google Places in selected locations',
         );
 
         const results = await service.fetchAndUpsertFromGoogle(
-            { query: 'Louvre Paris, Fransa', lang: 'tr' },
+            { query: 'Louvre Fransa', lang: 'tr' },
             {
                 regionCode: 'FR',
                 allowedCountryCodes: ['FR'],
@@ -278,7 +266,7 @@ describe('Discovery deck manual search — Google Places in selected locations',
         );
 
         expect(requestBodies[0]).toMatchObject({
-            textQuery: 'Louvre Paris, Fransa',
+            textQuery: 'Louvre Fransa',
             regionCode: 'fr',
         });
         expect(mediaRequests).toHaveLength(1);

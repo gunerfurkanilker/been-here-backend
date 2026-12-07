@@ -50,12 +50,6 @@ import { RoutePlanningMapper } from '../mappers/route-planning.mapper';
 import { DeckTravelerSummary } from '../types/routes.types';
 import { RouteEnrichmentService } from './route-enrichment.service';
 
-/**
- * "Elle Mekan Arama" Google aramasında tek istekte aranacak en fazla konum sayısı
- * (her konum ayrı bir Google Places Text Search çağrısıdır).
- */
-export const DISCOVERY_DECK_GOOGLE_SEARCH_MAX_LOCATIONS = 5;
-
 interface ParsedDiscoveryDeckFilters {
     limit: number;
     shadowbanThreshold: number;
@@ -585,9 +579,8 @@ export class RouteDiscoveryDeckService {
 
     /**
      * Keşif Destesi "Elle Mekan Arama": DB'de bulunamayan mekanı, kullanıcı "Ara" butonuna
-     * bastığında destede seçili konumlarda (ülke veya şehir) Google Places Text Search ile arar.
-     * Her konum için ayrı bir Google çağrısı yapılır (en fazla
-     * DISCOVERY_DECK_GOOGLE_SEARCH_MAX_LOCATIONS konum); seçili ülkeler dışındaki sonuçlar elenir,
+     * bastığında destede seçili ülkelerde Google Places Text Search ile arar.
+     * Her ülke için ayrı bir Google çağrısı yapılır; o ülke dışındaki sonuçlar elenir,
      * bulunan mekanlar DB'ye upsert edilip deste kart formatında döner.
      */
     async searchGooglePlacesForDeck(dto: DiscoveryDeckGoogleSearchDto) {
@@ -601,39 +594,22 @@ export class RouteDiscoveryDeckService {
         const lang = (dto.lang ?? 'tr').trim().toLowerCase() || 'tr';
         const isEnglish = lang.startsWith('en');
 
-        const seenTargetKeys = new Set<string>();
-        const targets: Array<{
-            countryCode: string;
-            city: string | null;
-            label: string;
-            textQuery: string;
-        }> = [];
-        for (const location of dto.locations) {
-            const countryCode = location.country_code.trim().toUpperCase();
-            const city = location.city?.trim() || null;
-            const key = `${countryCode}:${city?.toLocaleLowerCase('tr-TR') ?? '*'}`;
-            if (seenTargetKeys.has(key)) continue;
-            seenTargetKeys.add(key);
-
+        const countryCodes = Array.from(
+            new Set(dto.country_codes.map((c) => c.trim().toUpperCase())),
+        );
+        const searchedTargets = countryCodes.map((countryCode) => {
             const meta = resolveCountryMetadata(countryCode);
             const countryName =
                 (isEnglish ? meta?.name_en : meta?.name_tr) ??
                 meta?.name_tr ??
                 countryCode;
-            targets.push({
+            return {
                 countryCode,
-                city,
-                label: city ?? countryName,
-                textQuery: city
-                    ? `${keyword} ${city}, ${countryName}`
-                    : `${keyword} ${countryName}`,
-            });
-        }
+                label: countryName,
+                textQuery: `${keyword} ${countryName}`,
+            };
+        });
 
-        const searchedTargets = targets.slice(
-            0,
-            DISCOVERY_DECK_GOOGLE_SEARCH_MAX_LOCATIONS,
-        );
         const placesById = new Map<string, Place>();
         let lastError: unknown = null;
         let succeededTargetCount = 0;
@@ -693,12 +669,10 @@ export class RouteDiscoveryDeckService {
             mode: 'PLACES',
             items,
             count: items.length,
-            searched_locations: searchedTargets.map((t) => ({
+            searched_countries: searchedTargets.map((t) => ({
                 country_code: t.countryCode,
-                city: t.city,
                 label: t.label,
             })),
-            skipped_locations_count: targets.length - searchedTargets.length,
         };
     }
 

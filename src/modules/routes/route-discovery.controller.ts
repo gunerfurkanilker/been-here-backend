@@ -44,9 +44,9 @@ export class RouteDiscoveryController {
     @HttpCode(200)
     @ApiOperation({
         summary:
-            'Keşif Destesi Elle Mekan Arama: seçili konumlarda Google Places araması',
+            'Keşif Destesi Elle Mekan Arama: seçili ülkelerde Google Places araması',
         description:
-            'DB aramasında bulunamayan mekan için, kullanıcı "Ara" butonuna bastığında çalışır. Gönderilen her konumda (ülke veya şehir, en fazla 5) Google Places Text Search yapar, seçili ülkeler dışındaki sonuçları eler, bulunanları DB\'ye kaydeder ve deste kart formatında döner.',
+            'DB aramasında bulunamayan mekan için, kullanıcı "Ara" butonuna bastığında çalışır. Seçili her ülkede Google Places Text Search yapar, o ülke dışındaki sonuçları eler, bulunanları DB\'ye kaydeder ve deste kart formatında döner.',
     })
     searchGooglePlacesForDeck(@Body() dto: DiscoveryDeckGoogleSearchDto) {
         return this.discoveryDeckService.searchGooglePlacesForDeck(dto);

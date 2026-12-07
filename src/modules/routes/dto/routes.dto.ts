@@ -756,25 +756,8 @@ export class DiscoveryDeckQueryDto {
 }
 
 /**
- * Keşif Destesi "Elle Mekan Arama" Google araması için tek bir konum hedefi.
- * `city` boşsa ülke genelinde aranır.
- */
-export class DiscoveryDeckSearchLocationDto {
-    @IsString()
-    @Matches(/^[A-Za-z]{2}$/, {
-        message: 'country_code 2 harfli ISO ülke kodu olmalıdır.',
-    })
-    country_code!: string;
-
-    @IsOptional()
-    @IsString()
-    @MaxLength(120)
-    city?: string;
-}
-
-/**
  * `POST /routes/discovery-deck/google-search`
- * DB'de bulunamayan mekanı, kullanıcının onayıyla destede seçili konumlarda Google Places'ta arar.
+ * DB'de bulunamayan mekanı, kullanıcının onayıyla destede seçili ülkelerde Google Places'ta arar.
  */
 export class DiscoveryDeckGoogleSearchDto {
     @IsString()
@@ -785,14 +768,17 @@ export class DiscoveryDeckGoogleSearchDto {
     @MaxLength(120)
     q!: string;
 
+    /** Destede seçili ülkelerin ISO kodları (ör. ["DE", "FR"]). */
     @IsArray()
     @ArrayMinSize(1, {
-        message: 'Arama için en az bir konum seçilmelidir.',
+        message: 'Arama için en az bir ülke seçilmelidir.',
     })
-    @ArrayMaxSize(50)
-    @ValidateNested({ each: true })
-    @Type(() => DiscoveryDeckSearchLocationDto)
-    locations!: DiscoveryDeckSearchLocationDto[];
+    @ArrayMaxSize(250)
+    @Matches(/^[A-Za-z]{2}$/, {
+        each: true,
+        message: 'country_codes 2 harfli ISO ülke kodları olmalıdır.',
+    })
+    country_codes!: string[];
 
     @IsOptional()
     @IsString()
