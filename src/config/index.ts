@@ -64,6 +64,9 @@ export const placeOverviewConfig = registerAs('placeOverview', () => ({
     // wikipedia (varsayılan, ücretsiz) | gemini (Google Search grounding için ücretli tier gerekir)
     provider: process.env.PLACE_OVERVIEW_PROVIDER ?? 'wikipedia',
     wikipediaUserAgent: process.env.WIKIPEDIA_USER_AGENT ?? '',
+    // en.wikipedia yedek özetlerini istek diline çevirmek için (DeepL API Free: ayda 500.000 karakter)
+    deeplApiKey: process.env.DEEPL_API_KEY ?? '',
+    deeplApiUrl: process.env.DEEPL_API_URL ?? '',
 }));
 
 export const r2Config = registerAs('r2', () => ({

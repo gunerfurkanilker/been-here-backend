@@ -272,7 +272,7 @@ export class PlaceWikipediaSummaryService {
         );
     }
 
-    private normalizeWikiLang(rawLang: string): string {
+    public normalizeWikiLang(rawLang: string): string {
         const base = (rawLang || 'tr').trim().toLowerCase().split(/[-_]/)[0];
         return /^[a-z]{2,3}$/.test(base) ? base : 'tr';
     }

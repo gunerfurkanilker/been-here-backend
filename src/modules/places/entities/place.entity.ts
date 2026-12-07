@@ -32,6 +32,8 @@ export interface PlaceAiOverviewEntry {
     sources: PlaceAiOverviewSource[];
     model: string;
     generated_at: string;
+    /** Özet başka dilden çevrildiyse kaynak dil (örn. "en"). */
+    translated_from?: string;
 }
 
 @Entity('places')
