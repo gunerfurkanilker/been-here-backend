@@ -2273,7 +2273,7 @@ const SOUTHERN_HEMISPHERE_COUNTRY_CODES = new Set([
  */
 export function resolveCountryHemisphere(
     code?: string | null,
-    continent?: ContinentCode | string | null,
+    continent?: string | null,
 ): Hemisphere {
     const normalizedCode = code?.trim().toUpperCase() ?? '';
     if (
