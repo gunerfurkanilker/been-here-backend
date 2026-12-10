@@ -3,6 +3,7 @@ import {
     BadRequestException,
     Injectable,
     Logger,
+    NotFoundException,
     Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -550,6 +551,75 @@ export class PlaceGoogleSyncService {
             });
         }
         return savedPlace;
+    }
+
+    /**
+     * Kart arka yüzündeki kapak galerisi için mekanın en az `minPhotos`
+     * fotoğrafı olmasını sağlar. Deste otomatik tohumlaması maliyet için
+     * mekan başına 1 fotoğraf çözer; burada yalnızca kartı çevrilen mekan
+     * için `raw_google_payload.photos` içindeki ek fotoğraflar çözülüp
+     * kaydedilir. Ek fotoğraf yoksa Google'a hiç istek atılmaz.
+     */
+    public async ensurePlaceGallery(
+        placeId: string,
+        minPhotos = 3,
+    ): Promise<{
+        photo_urls: string[];
+        media_gallery: PlaceMediaGalleryItem[];
+    }> {
+        const place = await this.placeRepo.findOne({ where: { id: placeId } });
+        if (!place) {
+            throw new NotFoundException('Mekan bulunamadı.');
+        }
+        const currentGallery = Array.isArray(place.media_gallery)
+            ? place.media_gallery
+            : [];
+        const currentUrls = Array.isArray(place.photo_urls)
+            ? place.photo_urls
+            : [];
+        const current = {
+            photo_urls: currentUrls,
+            media_gallery: currentGallery,
+        };
+        const currentCount = Math.max(
+            currentGallery.length,
+            currentUrls.length,
+        );
+        if (currentCount >= minPhotos) {
+            return current;
+        }
+
+        const rawPhotos = (
+            place.raw_google_payload as { photos?: unknown } | null
+        )?.photos;
+        if (!Array.isArray(rawPhotos) || rawPhotos.length <= currentCount) {
+            return current;
+        }
+
+        const apiKey = this.configService
+            .get<string>('googlePlaces.apiKey')
+            ?.trim();
+        if (!apiKey) {
+            return current;
+        }
+
+        const resolved = await this.resolveGooglePlacePhotos(
+            rawPhotos as GooglePlacePhoto[],
+            apiKey,
+            minPhotos,
+        );
+        if (resolved.photoUrls.length <= currentCount) {
+            return current;
+        }
+
+        await this.placeRepo.update(place.id, {
+            photo_urls: resolved.photoUrls,
+            media_gallery: resolved.mediaGallery,
+        });
+        return {
+            photo_urls: resolved.photoUrls,
+            media_gallery: resolved.mediaGallery,
+        };
     }
 
     public async resolveGooglePlacePhotos(
