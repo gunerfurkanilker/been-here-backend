@@ -804,6 +804,114 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
         });
     });
 
+    describe('ensurePlaceGallery (kart arka yüzü kapak galerisi)', () => {
+        const originalFetch = global.fetch;
+        afterEach(() => {
+            global.fetch = originalFetch;
+            jest.restoreAllMocks();
+        });
+
+        const buildService = (place: Partial<Place> | null) => {
+            const placeRepo = {
+                findOne: jest.fn().mockResolvedValue(place),
+                update: jest.fn().mockResolvedValue(undefined),
+            };
+            const configService = {
+                get: jest.fn((key: string) =>
+                    key === 'googlePlaces.apiKey' ? 'test-key' : undefined,
+                ),
+            };
+            const enrichmentMapper = new PlaceEnrichmentMapper();
+            const service = new PlaceGoogleSyncService(
+                placeRepo as never,
+                configService as never,
+                enrichmentMapper,
+                new PlaceCandidatePolicy(enrichmentMapper),
+            );
+            return { service, placeRepo };
+        };
+
+        it('1 fotoğraflı mekan için raw payload fotoğraflarından 3 tanesini çözüp kaydeder', async () => {
+            const { service, placeRepo } = buildService({
+                id: 'p1',
+                photo_urls: ['https://img/1'],
+                media_gallery: [
+                    {
+                        url: 'https://img/1',
+                        author_display_name: 'Google Maps',
+                        author_username: null,
+                    },
+                ],
+                raw_google_payload: {
+                    photos: [
+                        { name: 'places/x/photos/a' },
+                        { name: 'places/x/photos/b' },
+                        { name: 'places/x/photos/c' },
+                        { name: 'places/x/photos/d' },
+                    ],
+                },
+            });
+            const fetchMock = jest.fn((input: string) => {
+                const url = input;
+                const id = url.split('/photos/')[1].split('/')[0];
+                return Promise.resolve(
+                    new Response(
+                        JSON.stringify({ photoUri: `https://lh3/${id}` }),
+                        { status: 200 },
+                    ),
+                );
+            });
+            global.fetch = fetchMock as never;
+
+            const result = await service.ensurePlaceGallery('p1');
+
+            expect(fetchMock).toHaveBeenCalledTimes(3);
+            expect(result.photo_urls).toEqual([
+                'https://lh3/a',
+                'https://lh3/b',
+                'https://lh3/c',
+            ]);
+            expect(placeRepo.update).toHaveBeenCalledWith(
+                'p1',
+                expect.objectContaining({ photo_urls: result.photo_urls }),
+            );
+        });
+
+        it("yeterli fotoğraf varsa veya ek fotoğraf yoksa Google'a istek atmaz", async () => {
+            const fetchMock = jest.fn();
+            global.fetch = fetchMock as never;
+
+            const full = buildService({
+                id: 'p2',
+                photo_urls: ['a', 'b', 'c'],
+                media_gallery: [],
+                raw_google_payload: { photos: [{ name: 'places/x/photos/z' }] },
+            });
+            expect(
+                (await full.service.ensurePlaceGallery('p2')).photo_urls,
+            ).toEqual(['a', 'b', 'c']);
+
+            const single = buildService({
+                id: 'p3',
+                photo_urls: ['a'],
+                media_gallery: [],
+                raw_google_payload: { photos: [{ name: 'places/x/photos/a' }] },
+            });
+            await single.service.ensurePlaceGallery('p3');
+
+            expect(fetchMock).not.toHaveBeenCalled();
+            expect(full.placeRepo.update).not.toHaveBeenCalled();
+            expect(single.placeRepo.update).not.toHaveBeenCalled();
+        });
+
+        it('mekan yoksa NotFoundException fırlatır', async () => {
+            const { service } = buildService(null);
+            await expect(service.ensurePlaceGallery('yok')).rejects.toThrow(
+                'Mekan bulunamadı.',
+            );
+        });
+    });
+
     describe('Google Places API (New) integration — headers, addressComponents, skipHttpRedirect photos, errors & bootstrap', () => {
         const originalFetch = global.fetch;
 

@@ -70,6 +70,18 @@ export class PlacesController {
     }
 
     @Public()
+    @Get(':id/gallery')
+    @ApiOperation({
+        summary:
+            'Mekan kapak galerisi (en az 3 fotoğraf, gerekirse tamamlanır)',
+        description:
+            "Mekanın fotoğrafları 3'ten azsa raw_google_payload.photos içindeki ek fotoğrafları Google'dan çözüp kaydeder ve photo_urls + media_gallery döner. Ek fotoğraf yoksa Google'a istek atılmaz.",
+    })
+    getPlaceGallery(@Param('id') id: string) {
+        return this.placeGoogleSyncService.ensurePlaceGallery(id);
+    }
+
+    @Public()
     @Get(':id')
     @ApiOperation({
         summary:
