@@ -669,6 +669,15 @@ export class DiscoveryDeckQueryDto {
     @IsIn(['FOOD', 'ACCOMMODATION', 'DESTINATION', 'ACTIVITY', 'STAY'])
     ui_category?: string;
 
+    /**
+     * Keşif destesi kategori çoklu seçimi (yalnızca `mode=PLACES`), virgülle ayrılmış:
+     * MUSEUM_ART, CAFE_PASTRY, HISTORIC, SCENIC, PARK_NATURE, RESTAURANT, MARKET, NIGHTLIFE.
+     * Mekanın Google türlerinden türetilir; seçilen kategorilerden herhangi birine uyan mekanlar döner.
+     */
+    @IsOptional()
+    @IsString()
+    deck_categories?: string;
+
     @IsOptional()
     @IsString()
     vibe?: string;
