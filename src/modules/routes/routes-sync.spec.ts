@@ -1433,6 +1433,47 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
             expect(routeQbMock.andWhere).toHaveBeenCalledWith('1 = 0');
         });
 
+        it('filters PLACES deck by multi-select deck_categories (google types, OR) and ignores unknown tokens', async () => {
+            const { discoveryDeckService, placeQbMock } =
+                createRoutesServiceHarness();
+
+            await discoveryDeckService.getDiscoveryDeck({
+                mode: 'PLACES',
+                deck_categories: 'museum_art, RESTAURANT,BOGUS,RESTAURANT',
+            });
+
+            const deckCategoryCall = placeQbMock.andWhere.mock.calls.find(
+                (call: [string, Record<string, unknown>?]) =>
+                    call[0].includes('deckCategoryTypes'),
+            ) as [string, { deckCategoryTypes?: string[] }] | undefined;
+
+            expect(deckCategoryCall).toBeDefined();
+            expect(deckCategoryCall?.[1]?.deckCategoryTypes).toEqual(
+                expect.arrayContaining(['museum', 'art_gallery', 'restaurant']),
+            );
+            expect(deckCategoryCall?.[1]?.deckCategoryTypes).not.toContain(
+                'cafe',
+            );
+            expect(deckCategoryCall?.[0]).toContain(
+                "LOWER(dc) LIKE '%\\_museum' ESCAPE '\\'",
+            );
+            expect(deckCategoryCall?.[0]).toContain(
+                "LOWER(dc) LIKE '%\\_restaurant' ESCAPE '\\'",
+            );
+
+            placeQbMock.andWhere.mockClear();
+            await discoveryDeckService.getDiscoveryDeck({
+                mode: 'PLACES',
+                deck_categories: 'BOGUS',
+            });
+            expect(
+                placeQbMock.andWhere.mock.calls.some(
+                    (call: [string, Record<string, unknown>?]) =>
+                        call[0].includes('deckCategoryTypes'),
+                ),
+            ).toBe(false);
+        });
+
         it('expands city/cities filters with bilingual TR/EN variants (Roma<->Rome, İstanbul<->Istanbul, Atina<->Athens) in ROUTES and PLACES modes', async () => {
             const { discoveryDeckService, routeQbMock, placeQbMock } =
                 createRoutesServiceHarness();

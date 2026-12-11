@@ -17,6 +17,11 @@ import {
     resolveRegionCountryMatchers,
 } from '../../../common/constants/geography.constants';
 import {
+    DeckCategory,
+    parseDeckCategories,
+    resolveDeckCategoryMatchers,
+} from '../../../common/constants/deck-categories.constants';
+import {
     ACCOMMODATION_GOOGLE_TYPES_ARRAY,
     DISCOVERY_DECK_ALLOWED_GOOGLE_TYPES_ARRAY,
     EXCLUDED_NON_CURATED_GOOGLE_TYPES_ARRAY,
@@ -63,6 +68,7 @@ interface ParsedDiscoveryDeckFilters {
     regionFilter: ReturnType<typeof resolveRegionCountryMatchers>;
     multiCountryFilter: ReturnType<typeof parseMultiCountryFilter>;
     normalizedUiCategory: ReturnType<typeof normalizeUiCategory>;
+    deckCategories: DeckCategory[];
     keyword: string;
     qPattern: string;
     qCountryCodes: string[];
@@ -181,6 +187,7 @@ export class RouteDiscoveryDeckService {
         const regionFilter = resolveRegionCountryMatchers(query.regions);
         const multiCountryFilter = parseMultiCountryFilter(query.countries);
         const normalizedUiCategory = normalizeUiCategory(query.ui_category);
+        const deckCategories = parseDeckCategories(query.deck_categories);
         const keyword = query.q?.trim() ?? '';
         const qPattern = keyword ? `%${keyword}%` : '';
         const qCountryCodes = keyword
@@ -200,6 +207,7 @@ export class RouteDiscoveryDeckService {
             regionFilter,
             multiCountryFilter,
             normalizedUiCategory,
+            deckCategories,
             keyword,
             qPattern,
             qCountryCodes,
@@ -228,6 +236,7 @@ export class RouteDiscoveryDeckService {
             regionFilter,
             multiCountryFilter,
             normalizedUiCategory,
+            deckCategories,
             keyword,
             qPattern,
             qCountryCodes,
@@ -355,6 +364,19 @@ export class RouteDiscoveryDeckService {
             qb.andWhere('place.ui_category = :uiCategory', {
                 uiCategory: normalizedUiCategory,
             });
+        }
+
+        if (deckCategories.length > 0) {
+            const { types: deckCategoryTypes, suffixes } =
+                resolveDeckCategoryMatchers(deckCategories);
+            const suffixConditions = suffixes.map(
+                (suffix) =>
+                    `LOWER(dc) LIKE '%${suffix.replace(/_/g, '\\_')}' ESCAPE '\\'`,
+            );
+            qb.andWhere(
+                `EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(place.google_types) = 'array' THEN place.google_types ELSE '[]'::jsonb END) AS dc WHERE ${['LOWER(dc) IN (:...deckCategoryTypes)', ...suffixConditions].join(' OR ')})`,
+                { deckCategoryTypes },
+            );
         }
 
         if (query.vibe) {

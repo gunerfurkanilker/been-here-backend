@@ -89,7 +89,7 @@ Hata durumlarında `AllExceptionsFilter` standart hata yanıtı üretir:
 
 | Metot & Path | Erişim | Açıklama |
 |---|---|---|
-| `GET /routes/discovery-deck` | **Public** | **Swipe & Pick Keşif Destesi:** `mode=ROUTES` veya `mode=PLACES`, `lat/lng/radius`, `ui_category`, `vibe`, `elite_only=true`, `max_budget` filtreleriyle kart destesi döner. `trust_score < 50` olanları otomatik eler. |
+| `GET /routes/discovery-deck` | **Public** | **Swipe & Pick Keşif Destesi:** `mode=ROUTES` veya `mode=PLACES`, `lat/lng/radius`, `ui_category`, `deck_categories` (yalnızca `PLACES`; virgülle çoklu seçim: `MUSEUM_ART`, `CAFE_PASTRY`, `HISTORIC`, `SCENIC`, `PARK_NATURE`, `RESTAURANT`, `MARKET`, `NIGHTLIFE` — mekanın Google türlerinden türetilir, VEYA ile birleşir), `vibe`, `elite_only=true`, `max_budget` filtreleriyle kart destesi döner. `trust_score < 50` olanları otomatik eler. |
 | `GET /routes/me` | Free / Premium | Kullanıcının kendi taslak (`DRAFT`) ve yayınlanmış (`PUBLISHED`) rotalarını getirir. |
 | `GET /routes/:id` | **Public** | Rota detayını, duraklarını ve konaklamalarını getirir. Kapanmış mekanları özel uyarı rozetiyle korur. |
 | `POST /routes` | Free / Premium | Yeni taslak rota oluşturur (Free üye max 3 taslak sınırına tabidir). |
