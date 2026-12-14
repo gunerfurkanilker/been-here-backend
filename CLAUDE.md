@@ -35,7 +35,7 @@ Her modülde `<modül>.module.ts`, `<modül>.controller.ts`, `<modül>.service.t
 - `policies/place-candidate.policy.ts`, `constants/places.constants.ts`, `types/places.types.ts`
 
 ### routes (`/routes`, en büyük modül)
-- Controller'lar: `routes.controller.ts` (CRUD, yayınla/geri çek, fork, anı, EXIF eşleme), `route-discovery.controller.ts` (keşif destesi, swipe, Google arama), `route-stops.controller.ts` (plan/duraklar), `route-documents.controller.ts` (özel evraklar), `route-qa.controller.ts` (soru-cevap)
+- Controller'lar: `routes.controller.ts` (CRUD, yayınla/geri çek, fork, anı, EXIF eşleme), `route-discovery.controller.ts` (keşif destesi, swipe, Google arama, flaglenen mekanlar), `route-stops.controller.ts` (plan/duraklar), `route-documents.controller.ts` (özel evraklar), `route-qa.controller.ts` (soru-cevap)
 - `routes.service.ts` + `services/`: `route-discovery-deck.service.ts` (swipe destesi), `route-stops.service.ts` (günlük/esnek plan senkronu), `route-lifecycle.service.ts` (taslak/yayın), `route-enrichment.service.ts` (requirements/stats toplu yükleme), `route-documents.service.ts`, `route-qa.service.ts`, `route-location-sync.service.ts` (EXIF koordinat eşleme)
 - `entities/`: `route`, `route-stop`, `route-stay`, `route-requirements`, `route-stats`, `route-document`, `route-question`
 - `mappers/route-planning.mapper.ts`, `policies/route-quota.policy.ts`, `constants/routes.constants.ts`, `types/routes.types.ts`
