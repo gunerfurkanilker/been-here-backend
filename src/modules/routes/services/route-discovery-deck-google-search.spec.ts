@@ -141,6 +141,84 @@ describe('Discovery deck manual search — Google Places in selected locations',
         });
     });
 
+    it('searches only selected cities when cities are given and drops results from other cities', async () => {
+        const fetchAndUpsertFromGoogle = jest
+            .fn()
+            .mockImplementation(
+                (
+                    _dto: { query: string },
+                    options: { allowedCountryCodes: string[] },
+                ) =>
+                    Promise.resolve(
+                        options.allowedCountryCodes[0] === 'TR'
+                            ? [
+                                  makePlace({
+                                      id: 'galata',
+                                      country_code: 'TR',
+                                      city: 'Istanbul',
+                                  }),
+                                  makePlace({
+                                      id: 'ankara-cafe',
+                                      country_code: 'TR',
+                                      city: 'Ankara',
+                                  }),
+                              ]
+                            : [
+                                  makePlace({
+                                      id: 'colosseo',
+                                      country_code: 'IT',
+                                      city: 'Roma',
+                                  }),
+                              ],
+                    ),
+            );
+        const service = makeDeckService({ fetchAndUpsertFromGoogle });
+
+        const dto = plainToInstance(DiscoveryDeckGoogleSearchDto, {
+            q: 'Kule',
+            lang: 'tr',
+            country_codes: ['TR', 'IT', 'DE'],
+            cities: [
+                { country_code: 'tr', name: 'İstanbul' },
+                { country_code: 'TR', name: 'istanbul' },
+                { country_code: 'IT', name: 'Roma' },
+            ],
+        });
+        expect(await validate(dto)).toHaveLength(0);
+
+        const result = await service.searchGooglePlacesForDeck(dto);
+
+        expect(fetchAndUpsertFromGoogle).toHaveBeenCalledTimes(2);
+        expect(fetchAndUpsertFromGoogle).toHaveBeenNthCalledWith(
+            1,
+            expect.objectContaining({ query: 'Kule İstanbul Türkiye' }),
+            {
+                regionCode: 'TR',
+                allowedCountryCodes: ['TR'],
+                aliasQuery: 'Kule',
+            },
+        );
+        expect(fetchAndUpsertFromGoogle).toHaveBeenNthCalledWith(
+            2,
+            expect.objectContaining({ query: 'Kule Roma İtalya' }),
+            expect.objectContaining({ allowedCountryCodes: ['IT'] }),
+        );
+        expect(result.searched_countries).toEqual([
+            { country_code: 'TR', label: 'İstanbul' },
+            { country_code: 'IT', label: 'Roma' },
+        ]);
+        expect(result.items.map((i) => i.id)).toEqual(['galata', 'colosseo']);
+    });
+
+    it('rejects malformed cities', async () => {
+        const bad = plainToInstance(DiscoveryDeckGoogleSearchDto, {
+            q: 'Kule',
+            country_codes: ['TR'],
+            cities: [{ country_code: 'TUR', name: '' }],
+        });
+        expect((await validate(bad)).length).toBeGreaterThan(0);
+    });
+
     it('searches every selected country without a cap', async () => {
         const fetchAndUpsertFromGoogle = jest.fn().mockResolvedValue([]);
         const service = makeDeckService({ fetchAndUpsertFromGoogle });

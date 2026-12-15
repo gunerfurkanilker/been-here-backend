@@ -612,9 +612,10 @@ export class RouteDiscoveryDeckService {
 
     /**
      * Keşif Destesi "Elle Mekan Arama": DB'de bulunamayan mekanı, kullanıcı "Ara" butonuna
-     * bastığında destede seçili ülkelerde Google Places Text Search ile arar.
-     * Her ülke için ayrı bir Google çağrısı yapılır; o ülke dışındaki sonuçlar elenir,
-     * bulunan mekanlar DB'ye upsert edilip deste kart formatında döner.
+     * bastığında destede seçili konumlarda Google Places Text Search ile arar.
+     * Şehir seçiliyse her şehir için, değilse her ülke için ayrı bir Google çağrısı
+     * yapılır; o ülke (ve şehir) dışındaki sonuçlar elenir, bulunan mekanlar DB'ye
+     * upsert edilip deste kart formatında döner.
      */
     async searchGooglePlacesForDeck(dto: DiscoveryDeckGoogleSearchDto) {
         if (!this.placeGoogleSyncService) {
@@ -630,18 +631,61 @@ export class RouteDiscoveryDeckService {
         const countryCodes = Array.from(
             new Set(dto.country_codes.map((c) => c.trim().toUpperCase())),
         );
-        const searchedTargets = countryCodes.map((countryCode) => {
+        const resolveCountryLabel = (countryCode: string) => {
             const meta = resolveCountryMetadata(countryCode);
-            const countryName =
+            return (
                 (isEnglish ? meta?.name_en : meta?.name_tr) ??
                 meta?.name_tr ??
-                countryCode;
-            return {
-                countryCode,
-                label: countryName,
-                textQuery: `${keyword} ${countryName}`,
-            };
-        });
+                countryCode
+            );
+        };
+
+        // Şehir seçiliyse deste gibi yalnızca o şehirlerde aranır: şehir başına
+        // bir Google çağrısı, sonuçlar destedeki `LOWER(place.city) IN (...)`
+        // kuralıyla elenir. Şehir yoksa ülke başına bir çağrı yapılır.
+        const seenCityKeys = new Set<string>();
+        const selectedCities = (dto.cities ?? [])
+            .map((city) => ({
+                countryCode: city.country_code.trim().toUpperCase(),
+                name: city.name.trim(),
+            }))
+            .filter((city) => {
+                if (!city.name) return false;
+                const key = `${city.countryCode}:${city.name.toLocaleLowerCase('tr-TR')}`;
+                if (seenCityKeys.has(key)) return false;
+                seenCityKeys.add(key);
+                return true;
+            });
+
+        const searchedTargets: Array<{
+            countryCode: string;
+            label: string;
+            textQuery: string;
+            cityMatchers: Set<string> | null;
+        }> =
+            selectedCities.length > 0
+                ? selectedCities.map((city) => ({
+                      countryCode: city.countryCode,
+                      label: city.name,
+                      textQuery: `${keyword} ${city.name} ${resolveCountryLabel(city.countryCode)}`,
+                      cityMatchers: new Set(
+                          expandCityFilterVariants(city.name).flatMap(
+                              (variant) => [
+                                  variant.toLowerCase(),
+                                  variant.toLocaleLowerCase('tr-TR'),
+                              ],
+                          ),
+                      ),
+                  }))
+                : countryCodes.map((countryCode) => {
+                      const countryName = resolveCountryLabel(countryCode);
+                      return {
+                          countryCode,
+                          label: countryName,
+                          textQuery: `${keyword} ${countryName}`,
+                          cityMatchers: null,
+                      };
+                  });
 
         const placesById = new Map<string, Place>();
         let lastError: unknown = null;
@@ -664,6 +708,17 @@ export class RouteDiscoveryDeckService {
                     );
                 succeededTargetCount += 1;
                 for (const place of found) {
+                    if (target.cityMatchers) {
+                        const city = (place.city ?? '').trim();
+                        if (
+                            !target.cityMatchers.has(city.toLowerCase()) &&
+                            !target.cityMatchers.has(
+                                city.toLocaleLowerCase('tr-TR'),
+                            )
+                        ) {
+                            continue;
+                        }
+                    }
                     if (!placesById.has(place.id)) {
                         placesById.set(place.id, place);
                     }

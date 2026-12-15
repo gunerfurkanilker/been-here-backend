@@ -764,6 +764,19 @@ export class DiscoveryDeckQueryDto {
     sort?: 'RANDOM' | 'HYPE';
 }
 
+/** Google aramasında kullanılacak, destede seçili bir şehir. */
+export class DiscoveryDeckSearchCityDto {
+    @Matches(/^[A-Za-z]{2}$/, {
+        message: 'country_code 2 harfli ISO ülke kodu olmalıdır.',
+    })
+    country_code!: string;
+
+    @IsString()
+    @MinLength(1)
+    @MaxLength(120)
+    name!: string;
+}
+
 /**
  * `POST /routes/discovery-deck/google-search`
  * DB'de bulunamayan mekanı, kullanıcının onayıyla destede seçili ülkelerde Google Places'ta arar.
@@ -788,6 +801,18 @@ export class DiscoveryDeckGoogleSearchDto {
         message: 'country_codes 2 harfli ISO ülke kodları olmalıdır.',
     })
     country_codes!: string[];
+
+    /**
+     * Destede seçili şehirler. Verilirse arama yalnızca bu şehirlerde yapılır
+     * (ülke başına değil şehir başına bir Google çağrısı) ve sonuçlar destedeki
+     * şehir filtresiyle aynı kurala göre elenir.
+     */
+    @IsOptional()
+    @IsArray()
+    @ArrayMaxSize(50)
+    @ValidateNested({ each: true })
+    @Type(() => DiscoveryDeckSearchCityDto)
+    cities?: DiscoveryDeckSearchCityDto[];
 
     @IsOptional()
     @IsString()
