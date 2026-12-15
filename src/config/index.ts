@@ -51,6 +51,10 @@ export const firebaseConfig = registerAs('firebase', () => ({
 }));
 
 export const googlePlacesConfig = registerAs('googlePlaces', () => ({
+    // Google Places bağımlılığı askıda: yalnızca GOOGLE_PLACES_ENABLED=true iken
+    // arama, otomatik doldurma, fotoğraf çözme ve 30 günlük yenileme Google'a gider.
+    // Kapalıyken (varsayılan) uygulama yalnızca kendi veritabanıyla çalışır.
+    enabled: process.env.GOOGLE_PLACES_ENABLED === 'true',
     apiKey: process.env.GOOGLE_PLACES_API_KEY ?? '',
     lazyRefreshDays: parseInt(process.env.PLACE_LAZY_REFRESH_DAYS ?? '30', 10),
 }));

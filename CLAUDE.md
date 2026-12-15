@@ -7,9 +7,10 @@ NestJS 11 + TypeORM + Postgres/PostGIS, Redis/BullMQ, Firebase Auth. Ürün ve t
 ## Giriş ve altyapı
 - `src/main.ts`: bootstrap, global pipe/filter/interceptor, Swagger (`/api/docs`), port `PORT` (3000).
 - `src/app.module.ts`: modül kayıtları, TypeORM, BullMQ, Config.
-- `src/config/index.ts`: env okuma ve doğrulama (DB, Redis, Firebase, Google, Gemini, R2, kotalar, `DEV_MOCK_EXTERNAL_SERVICES`).
+- `src/config/index.ts`: env okuma ve doğrulama (DB, Redis, Firebase, Google, Gemini, R2, kotalar, `DEV_MOCK_EXTERNAL_SERVICES`, `GOOGLE_PLACES_ENABLED`).
+- **Google Places askıda:** `GOOGLE_PLACES_ENABLED` varsayılan `false`; kapalıyken Google araması (503), deste otomatik doldurma, fotoğraf çözme ve 30 günlük yenileme hiç çağrılmaz. Kayıtlı Google içeriği `PurgeGooglePlacesContent` migration'ı ile silindi (yalnızca `google_place_id` kalır, `places.location` nullable). Google ToS gereği Places içeriği (ad, konum, puan, saat, adres, foto) kalıcı saklanmamalı.
 - `src/config/database-init.service.ts`: açılışta PostGIS, pg_trgm, unaccent eklentileri ve normalize SQL fonksiyonu.
-- `src/database/data-source.ts`: TypeORM CLI data source. `src/database/migrations/`: migration dosyaları (açılışta otomatik çalışır).
+- `src/database/data-source.ts`: TypeORM CLI data source. `src/database/migrations/`: migration dosyaları (açılışta otomatik çalışır): `InitialSchema`, `RouteRequirementsStatsSplit`, `PurgeGooglePlacesContent` (geri alınamaz veri silme).
 - `.env.example`: tüm env değişkenleri. `docker-compose.yml`: postgres (PostGIS), redis, pgadmin, libretranslate.
 
 ## Ortak (`src/common/`)
@@ -25,7 +26,7 @@ Her modülde `<modül>.module.ts`, `<modül>.controller.ts`, `<modül>.service.t
 ### places (`/places`, `/places/lists`)
 - `places.controller.ts`, `place-lists.controller.ts`, `places.service.ts`
 - `entities/`: `place.entity.ts`, `place-list.entity.ts`, `place-list-item.entity.ts`
-- `services/place-google-sync.service.ts`: kullanıcı aramasıyla Google Places çağrısı + JSONB upsert
+- `services/place-google-sync.service.ts`: kullanıcı aramasıyla Google Places çağrısı + JSONB upsert (`isGooglePlacesEnabled()`; askıdayken kapalı, test: `services/google-places-disabled.spec.ts`)
 - `services/place-auto-seed.service.ts`: destede mekan azsa Google'dan otomatik doldurma
 - `services/place-ai-overview.service.ts`: mekan özeti (varsayılan Wikipedia, `PLACE_OVERVIEW_PROVIDER=gemini` ile Gemini), önbellek
 - `services/place-wikipedia-summary.service.ts`, `services/libretranslate-translation.service.ts`

@@ -155,6 +155,7 @@ function createRoutesServiceHarness(options?: {
         createPresignedDownloadUrl: jest.Mock;
     };
     seedTopRatedPlacesForLocations?: jest.Mock;
+    googlePlacesEnabled?: boolean;
     includeManager?: boolean;
     geographyService?: { getRatePerUsd: jest.Mock };
 }) {
@@ -422,7 +423,9 @@ function createRoutesServiceHarness(options?: {
         recalculateUserTrustScore: jest.fn().mockResolvedValue(100),
     };
 
-    const configService = new ConfigService();
+    const configService = new ConfigService({
+        googlePlaces: { enabled: options?.googlePlacesEnabled ?? false },
+    });
     const usersService = new UsersService({} as never);
     const resolvedUserRepo =
         options?.includeManager === false || options?.injectUserRepo === false
@@ -4282,6 +4285,7 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
                 createRoutesServiceHarness({
                     qbPlaces: existingPlaces,
                     seedTopRatedPlacesForLocations: seedMock,
+                    googlePlacesEnabled: true,
                 });
 
             const res = await discoveryDeckService.getDiscoveryDeck({

@@ -602,7 +602,9 @@ export class RouteDiscoveryDeckService {
             items: enrichedPlaces,
             count: enrichedPlaces.length,
             excluded_evaluated_places_count: evaluatedPlaceIds.size,
-            can_fetch_from_google: enrichedPlaces.length < 5,
+            can_fetch_from_google:
+                this.configService?.get<boolean>('googlePlaces.enabled') ===
+                    true && enrichedPlaces.length < 5,
             seeded_from_google_count: seededFromGoogleCount,
             offset,
             has_more: page.more,

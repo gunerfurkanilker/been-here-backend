@@ -226,7 +226,9 @@ export class PlacesService {
             items: enrichedItems,
             count: enrichedItems.length,
             total_count: Math.max(totalCount, enrichedItems.length),
-            can_fetch_from_google: trimmedQueryLength >= 3,
+            can_fetch_from_google:
+                this.configService?.get<boolean>('googlePlaces.enabled') ===
+                    true && trimmedQueryLength >= 3,
             min_google_query_length: 3,
             google_fetch_prompt:
                 "Aradığınız mekanı bulamadınız mı? Google Haritalar'da Ara",
@@ -398,8 +400,20 @@ export class PlacesService {
         query: NearbyPlacesQueryDto,
     ) {
         const basePlace = await this.findById(placeId, false);
-        const [lng, lat] = basePlace.location.coordinates;
         const radius = query.radius ?? 3000;
+        const baseCoords = basePlace.location?.coordinates;
+        if (!Array.isArray(baseCoords) || baseCoords.length < 2) {
+            // Konumu olmayan mekan (Google verisi silindi): yakın mekan aranamaz.
+            return {
+                base_place_id: basePlace.id,
+                ui_category: basePlace.ui_category,
+                radius_meters: radius,
+                items: [],
+                count: 0,
+                can_fetch_from_google: false,
+            };
+        }
+        const [lng, lat] = baseCoords;
         const limit = query.limit ?? 15;
 
         const qb = this.placeRepo
@@ -762,9 +776,12 @@ export class PlacesService {
     private async cleanUnreferencedMockPlacesOnce(
         apiKey?: string,
     ): Promise<void> {
+        // Bu temizlik fotoğrafsız mekanları da siler; Google askıdayken (ve veri
+        // silindikten sonra) tüm mekanları silmemesi için yalnızca Google açıkken çalışır.
         if (
             this.hasCleanedMockPlaces ||
             !apiKey ||
+            this.configService?.get<boolean>('googlePlaces.enabled') !== true ||
             typeof this.placeRepo?.query !== 'function'
         ) {
             return;

@@ -90,7 +90,11 @@ export interface PlaceDiscoveryEnrichedFields {
 }
 
 export type AutoSeedSkippedReason =
-    'NO_API_KEY' | 'NO_TARGETS' | 'COOLDOWN' | 'RATE_LIMITED';
+    | 'GOOGLE_PLACES_DISABLED'
+    | 'NO_API_KEY'
+    | 'NO_TARGETS'
+    | 'COOLDOWN'
+    | 'RATE_LIMITED';
 
 export interface SeedTopRatedPlacesOptions {
     cities?: string[];
