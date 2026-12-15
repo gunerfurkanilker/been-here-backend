@@ -43,7 +43,7 @@ Her modülde `<modül>.module.ts`, `<modül>.controller.ts`, `<modül>.service.t
 - `mappers/route-planning.mapper.ts`, `policies/route-quota.policy.ts`, `constants/routes.constants.ts`, `types/routes.types.ts`
 
 ### osm-import (HTTP uç noktası yok)
-- OpenStreetMap mekan aktarımı: Geofabrik ülke dosyası → `osmium tags-filter` + `osmium export` (GeoJSONSeq) → `places` upsert (`osm_type + osm_id`), il/ilçe PostGIS ile `osm_admin_boundaries`'ten (ad `geo_cities`/`geo_districts` ile eşlenir), görülmeyenler `CLOSED_PERMANENTLY`. Sunucuda `osmium-tool` gerekir.
+- OpenStreetMap mekan aktarımı: Geofabrik ülke dosyası → `osmium tags-filter` + `osmium export` (GeoJSONSeq) → `places` upsert (`osm_type + osm_id`), il/ilçe PostGIS ile `osm_admin_boundaries`'ten (ad `geo_cities`/`geo_districts` ile eşlenir), görülmeyenler silinir (rota/listede geçenler `CLOSED_PERMANENTLY`). Küratörlük: güçlü türler (müze, antik kent, plaj...) hariç yalnızca Wikidata/Wikipedia/heritage işaretliler; park/bahçe işaretli ya da ≥5 ha; fast food, fırın, kahveci, hediyelik, kitapçı, AVM hiç alınmaz. Sunucuda `osmium-tool` gerekir.
 - `osm-import.service.ts` (hat), `osm-import.processor.ts` + `osm-import.scheduler.ts` (haftalık BullMQ işi, `OSM_IMPORT_ENABLED`), `osm-import.cli.ts` (`npm run osm:import -- TR`), `osm-import.countries.ts` (ülke kaydı: Geofabrik yolu, saat dilimi, il/ilçe admin_level), `osm-import.constants.ts`
 - `osm-opening-hours.parser.ts`: OSM `opening_hours` → Türkçe `weekday_descriptions` + Google biçimli `periods`
 - `osm-commons-photo.service.ts`: Wikidata P18 / `wikimedia_commons` etiketinden Commons fotoğrafı + yazar/lisans (`media_gallery`)

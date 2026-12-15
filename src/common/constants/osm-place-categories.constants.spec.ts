@@ -5,9 +5,9 @@ import {
 } from './osm-place-categories.constants';
 
 describe('osm-place-categories.constants', () => {
-    it('maps a named cafe to CAFE_PASTRY / FOOD', () => {
+    it('maps a notable cafe to CAFE_PASTRY / FOOD', () => {
         expect(
-            classifyOsmPlace({ amenity: 'cafe', name: 'Deniz Kafe' }),
+            classifyOsmPlace({ amenity: 'cafe', name: 'Kafe', wikidata: 'Q1' }),
         ).toEqual({
             deck_categories: [DeckCategory.CAFE_PASTRY],
             ui_category: 'FOOD',
@@ -55,8 +55,11 @@ describe('osm-place-categories.constants', () => {
             }),
         ).toBeNull();
         expect(
-            classifyOsmPlace({ historic: 'monument', name: 'Anıt' })
-                ?.category_label,
+            classifyOsmPlace({
+                historic: 'monument',
+                name: 'Anıt',
+                wikidata: 'Q2',
+            })?.category_label,
         ).toBe('Anıt');
     });
 
@@ -83,11 +86,15 @@ describe('osm-place-categories.constants', () => {
                 amenity: 'restaurant',
                 cuisine: 'kebab;turkish',
                 name: 'X',
+                wikipedia: 'tr:X',
             })?.category_label,
         ).toBe('Kebapçı');
         expect(
-            classifyOsmPlace({ amenity: 'restaurant', name: 'Y' })
-                ?.category_label,
+            classifyOsmPlace({
+                amenity: 'restaurant',
+                name: 'Y',
+                heritage: '2',
+            })?.category_label,
         ).toBe('Restoran');
     });
 
@@ -101,11 +108,52 @@ describe('osm-place-categories.constants', () => {
         ).toBeNull();
     });
 
+    it('keeps only places worth discovering (curation)', () => {
+        // Güçlü türler işaretsiz de alınır.
+        expect(
+            classifyOsmPlace({ tourism: 'museum', name: 'Müze' }),
+        ).not.toBeNull();
+        expect(
+            classifyOsmPlace({ natural: 'beach', name: 'Plaj' }),
+        ).not.toBeNull();
+        // İşaretsiz restoran, kafe, bar, anıt, zirve, kaynak alınmaz.
+        for (const tags of [
+            { amenity: 'restaurant', name: 'Lokanta' },
+            { amenity: 'cafe', name: 'Kafe' },
+            { amenity: 'bar', name: 'Bar' },
+            { historic: 'memorial', name: 'Şehitlik' },
+            { natural: 'peak', name: 'Tepe' },
+            { natural: 'spring', name: 'Çeşme' },
+        ]) {
+            expect(classifyOsmPlace(tags)).toBeNull();
+        }
+        // Fast food, fırın, kahveci, hediyelik, kitapçı, AVM hiç alınmaz.
+        for (const tags of [
+            { amenity: 'fast_food', name: 'Dürümcü', wikidata: 'Q3' },
+            { shop: 'bakery', name: 'Fırın', wikidata: 'Q4' },
+            { shop: 'mall', name: 'AVM', wikidata: 'Q5' },
+            { shop: 'books', name: 'Kitapçı', wikidata: 'Q6' },
+        ]) {
+            expect(classifyOsmPlace(tags)).toBeNull();
+        }
+    });
+
+    it('keeps parks only when notable or larger than 5 ha', () => {
+        const park = { leisure: 'park', name: 'Semt Parkı' };
+        expect(classifyOsmPlace(park)).toBeNull();
+        expect(classifyOsmPlace(park, { areaM2: 10_000 })).toBeNull();
+        expect(classifyOsmPlace(park, { areaM2: 60_000 })?.category_label).toBe(
+            'Park',
+        );
+        expect(classifyOsmPlace({ ...park, wikidata: 'Q7' })).not.toBeNull();
+    });
+
     it('builds osmium filter expressions grouped by key', () => {
         const expressions = buildOsmiumTagFilterExpressions();
         expect(expressions).toContain('nwr/heritage');
         const tourism = expressions.find((e) => e.startsWith('nwr/tourism='));
         expect(tourism).toContain('museum');
         expect(tourism).not.toContain('hotel');
+        expect(expressions.join(' ')).not.toContain('fast_food');
     });
 });

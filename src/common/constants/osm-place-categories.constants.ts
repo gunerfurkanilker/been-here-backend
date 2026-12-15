@@ -8,6 +8,11 @@ import { DeckCategory } from './deck-categories.constants';
  * yapıları, manzara ve doğa, park ve bahçe, gezi ve eğlence, kafe ve tatlı,
  * restoran, gece hayatı, çarşı ve pazar. Konaklama, spor ve spa sonraya bırakıldı.
  *
+ * 2026-12-15 küratörlük: 81 bin mekanın çoğu gezi planı için gürültüydü. Artık
+ * güçlü türler (müze, antik kent, plaj...) hariç mekan yalnızca Wikidata/
+ * Wikipedia/heritage işaretliyse alınır; fast food, fırın, kahveci, hediyelik,
+ * kitapçı ve AVM hiç alınmaz; restoran/kafe/bar yalnızca işaretliyse.
+ *
  * Aktarım bu tabloyla (1) `osmium tags-filter` ifadelerini üretir, (2) her OSM
  * elemanı için deste kategorilerini, UI kategorisini, okunabilir etiketi ve
  * tahmini ziyaret süresini belirler. Eşleşmeyen veya küratörlük kuralına
@@ -23,6 +28,12 @@ interface OsmCategoryRule {
     ui: UiCategory;
     label: string | ((tags: OsmTags) => string);
     durationMinutes: number;
+    /**
+     * Küratörlük: `all` = türün hepsi keşfe değer (müze, antik kent, plaj...);
+     * `notable` = yalnızca Wikidata/Wikipedia/tescil (heritage) işaretliler;
+     * `notable_or_large` = işaretli ya da alanı büyük (park, bahçe).
+     */
+    keep: 'all' | 'notable' | 'notable_or_large';
     /** Ek küratörlük koşulu: false dönerse eleman bu kurala uymaz. */
     accept?: (tags: OsmTags) => boolean;
 }
@@ -31,11 +42,15 @@ const hasAny = (tags: OsmTags, keys: readonly string[]): boolean =>
     keys.some((k) => Boolean(tags[k]?.trim()));
 
 /**
- * Türkiye'de on binlerce mahalle camisi var; desteyi boğmamak için ibadet
- * yerlerinden yalnızca tarihi/turistik olarak işaretlenmiş olanlar alınır.
+ * Mekanın "keşfe değer" olduğunu gösteren işaret: Wikidata/Wikipedia bağlantısı
+ * ya da tescilli tarihi eser etiketi. OSM'de bilinen yer ile sıradan işletme
+ * arasındaki farkı gösteren en güvenilir işaret budur.
  */
-const isNotableWorshipPlace = (tags: OsmTags): boolean =>
-    hasAny(tags, ['wikidata', 'wikipedia', 'heritage', 'historic', 'tourism']);
+export const isNotableOsmPlace = (tags: OsmTags): boolean =>
+    hasAny(tags, ['wikidata', 'wikipedia', 'heritage']);
+
+/** "Büyük" park/bahçe eşiği: 5 hektar. Semt parkları bunun altında kalır. */
+export const LARGE_AREA_THRESHOLD_M2 = 50_000;
 
 const WORSHIP_LABELS: Record<string, string> = {
     muslim: 'Cami',
@@ -96,6 +111,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.MUSEUM_ART,
         ui: UiCategory.DESTINATION,
         label: 'Müze',
+        keep: 'all',
         durationMinutes: 120,
     },
     {
@@ -104,6 +120,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.MUSEUM_ART,
         ui: UiCategory.DESTINATION,
         label: 'Sanat Galerisi',
+        keep: 'all',
         durationMinutes: 60,
     },
     {
@@ -112,6 +129,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.MUSEUM_ART,
         ui: UiCategory.ACTIVITY,
         label: 'Sanat Merkezi',
+        keep: 'notable',
         durationMinutes: 90,
     },
     {
@@ -120,6 +138,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.MUSEUM_ART,
         ui: UiCategory.ACTIVITY,
         label: 'Tiyatro',
+        keep: 'notable',
         durationMinutes: 150,
     },
     {
@@ -128,6 +147,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.MUSEUM_ART,
         ui: UiCategory.ACTIVITY,
         label: 'Sinema',
+        keep: 'notable',
         durationMinutes: 150,
     },
     // 2. Tarih ve miras
@@ -137,6 +157,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.HISTORIC,
         ui: UiCategory.DESTINATION,
         label: 'Antik Kent & Ören Yeri',
+        keep: 'all',
         durationMinutes: 120,
     },
     {
@@ -148,6 +169,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
             ['palace', 'stately', 'manor'].includes(tags.castle_type ?? '')
                 ? 'Saray & Köşk'
                 : 'Kale',
+        keep: 'all',
         durationMinutes: 90,
     },
     {
@@ -156,6 +178,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.HISTORIC,
         ui: UiCategory.DESTINATION,
         label: 'Kale & Tabya',
+        keep: 'all',
         durationMinutes: 60,
     },
     {
@@ -164,6 +187,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.HISTORIC,
         ui: UiCategory.DESTINATION,
         label: 'Tarihi Kalıntı',
+        keep: 'notable',
         durationMinutes: 60,
     },
     {
@@ -172,6 +196,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.HISTORIC,
         ui: UiCategory.DESTINATION,
         label: 'Tarihi Gemi',
+        keep: 'all',
         durationMinutes: 45,
     },
     {
@@ -180,6 +205,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.HISTORIC,
         ui: UiCategory.DESTINATION,
         label: 'Tarihi Kapı',
+        keep: 'all',
         durationMinutes: 20,
     },
     {
@@ -188,6 +214,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.HISTORIC,
         ui: UiCategory.DESTINATION,
         label: 'Anıt',
+        keep: 'notable',
         durationMinutes: 30,
     },
     {
@@ -196,6 +223,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.HISTORIC,
         ui: UiCategory.DESTINATION,
         label: 'Anıt & Hatıra',
+        keep: 'notable',
         durationMinutes: 20,
         accept: (tags) => !EXCLUDED_MEMORIAL_TYPES.has(tags.memorial ?? ''),
     },
@@ -205,6 +233,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.HISTORIC,
         ui: UiCategory.DESTINATION,
         label: 'Türbe & Mezar',
+        keep: 'notable',
         durationMinutes: 20,
     },
     // 3. İnanç yapıları
@@ -214,8 +243,8 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.HISTORIC,
         ui: UiCategory.DESTINATION,
         label: worshipLabel,
+        keep: 'notable',
         durationMinutes: 30,
-        accept: isNotableWorshipPlace,
     },
     {
         key: 'building',
@@ -223,8 +252,8 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.HISTORIC,
         ui: UiCategory.DESTINATION,
         label: worshipLabel,
+        keep: 'notable',
         durationMinutes: 30,
-        accept: isNotableWorshipPlace,
     },
     // 4. Manzara ve doğa
     {
@@ -233,6 +262,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.SCENIC,
         ui: UiCategory.DESTINATION,
         label: 'Seyir Noktası',
+        keep: 'all',
         durationMinutes: 30,
     },
     {
@@ -241,6 +271,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.SCENIC,
         ui: UiCategory.ACTIVITY,
         label: (tags) => (tags.natural === 'volcano' ? 'Volkan' : 'Zirve'),
+        keep: 'notable',
         durationMinutes: 180,
     },
     {
@@ -249,6 +280,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.SCENIC,
         ui: UiCategory.DESTINATION,
         label: 'Yar & Kayalık',
+        keep: 'notable',
         durationMinutes: 30,
     },
     {
@@ -257,6 +289,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.PARK_NATURE,
         ui: UiCategory.DESTINATION,
         label: 'Plaj',
+        keep: 'all',
         durationMinutes: 180,
     },
     {
@@ -265,6 +298,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.PARK_NATURE,
         ui: UiCategory.DESTINATION,
         label: 'Koy',
+        keep: 'notable',
         durationMinutes: 120,
     },
     {
@@ -273,6 +307,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.PARK_NATURE,
         ui: UiCategory.DESTINATION,
         label: 'Şelale',
+        keep: 'all',
         durationMinutes: 60,
     },
     {
@@ -281,6 +316,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.PARK_NATURE,
         ui: UiCategory.DESTINATION,
         label: 'Şelale',
+        keep: 'all',
         durationMinutes: 60,
     },
     {
@@ -289,6 +325,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.PARK_NATURE,
         ui: UiCategory.DESTINATION,
         label: 'Mağara',
+        keep: 'notable',
         durationMinutes: 60,
     },
     {
@@ -297,6 +334,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.PARK_NATURE,
         ui: UiCategory.ACTIVITY,
         label: 'Kaplıca & Termal Kaynak',
+        keep: 'all',
         durationMinutes: 120,
     },
     {
@@ -305,6 +343,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.PARK_NATURE,
         ui: UiCategory.DESTINATION,
         label: 'Kaynak',
+        keep: 'notable',
         durationMinutes: 20,
     },
     {
@@ -313,6 +352,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.PARK_NATURE,
         ui: UiCategory.DESTINATION,
         label: 'Milli Park',
+        keep: 'all',
         durationMinutes: 240,
     },
     // 5. Park ve bahçe
@@ -322,6 +362,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.PARK_NATURE,
         ui: UiCategory.DESTINATION,
         label: 'Tabiat Alanı',
+        keep: 'all',
         durationMinutes: 120,
     },
     {
@@ -330,6 +371,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.PARK_NATURE,
         ui: UiCategory.DESTINATION,
         label: 'Park',
+        keep: 'notable_or_large',
         durationMinutes: 45,
     },
     {
@@ -339,6 +381,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         ui: UiCategory.DESTINATION,
         label: (tags) =>
             tags['garden:type'] === 'botanical' ? 'Botanik Bahçesi' : 'Bahçe',
+        keep: 'notable_or_large',
         durationMinutes: 45,
     },
     {
@@ -347,6 +390,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.PARK_NATURE,
         ui: UiCategory.ACTIVITY,
         label: 'Piknik Alanı',
+        keep: 'notable',
         durationMinutes: 90,
     },
     // 6. Gezi ve eğlence
@@ -356,6 +400,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.PARK_NATURE,
         ui: UiCategory.ACTIVITY,
         label: 'Hayvanat Bahçesi',
+        keep: 'all',
         durationMinutes: 180,
     },
     {
@@ -364,6 +409,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.PARK_NATURE,
         ui: UiCategory.ACTIVITY,
         label: 'Akvaryum',
+        keep: 'all',
         durationMinutes: 120,
     },
     {
@@ -372,6 +418,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: null,
         ui: UiCategory.ACTIVITY,
         label: 'Tema Parkı',
+        keep: 'all',
         durationMinutes: 240,
     },
     {
@@ -380,6 +427,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: null,
         ui: UiCategory.ACTIVITY,
         label: 'Su Parkı',
+        keep: 'all',
         durationMinutes: 240,
     },
     {
@@ -388,6 +436,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.SCENIC,
         ui: UiCategory.DESTINATION,
         label: 'Marina',
+        keep: 'notable',
         durationMinutes: 45,
     },
     {
@@ -396,6 +445,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: null,
         ui: UiCategory.DESTINATION,
         label: 'Gezilecek Yer',
+        keep: 'all',
         durationMinutes: 60,
     },
     // 7. Kafe ve tatlı
@@ -405,6 +455,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.CAFE_PASTRY,
         ui: UiCategory.FOOD,
         label: 'Kafe',
+        keep: 'notable',
         durationMinutes: 45,
     },
     {
@@ -413,6 +464,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.CAFE_PASTRY,
         ui: UiCategory.FOOD,
         label: 'Dondurmacı',
+        keep: 'notable',
         durationMinutes: 20,
     },
     {
@@ -422,23 +474,8 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         ui: UiCategory.FOOD,
         label: (tags) =>
             tags.shop === 'confectionery' ? 'Tatlıcı & Şekerci' : 'Pastane',
+        keep: 'notable',
         durationMinutes: 30,
-    },
-    {
-        key: 'shop',
-        values: ['bakery'],
-        deck: DeckCategory.CAFE_PASTRY,
-        ui: UiCategory.FOOD,
-        label: 'Fırın',
-        durationMinutes: 15,
-    },
-    {
-        key: 'shop',
-        values: ['coffee', 'tea'],
-        deck: DeckCategory.CAFE_PASTRY,
-        ui: UiCategory.FOOD,
-        label: (tags) => (tags.shop === 'tea' ? 'Çaycı' : 'Kahveci'),
-        durationMinutes: 15,
     },
     // 8. Restoran ve yemek
     {
@@ -447,23 +484,8 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.RESTAURANT,
         ui: UiCategory.FOOD,
         label: restaurantLabel,
+        keep: 'notable',
         durationMinutes: 75,
-    },
-    {
-        key: 'amenity',
-        values: ['fast_food'],
-        deck: DeckCategory.RESTAURANT,
-        ui: UiCategory.FOOD,
-        label: 'Hızlı Yemek',
-        durationMinutes: 30,
-    },
-    {
-        key: 'amenity',
-        values: ['food_court'],
-        deck: DeckCategory.RESTAURANT,
-        ui: UiCategory.FOOD,
-        label: 'Yemek Alanı',
-        durationMinutes: 45,
     },
     // 9. Gece hayatı
     {
@@ -472,6 +494,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.NIGHTLIFE,
         ui: UiCategory.ACTIVITY,
         label: 'Gece Kulübü',
+        keep: 'notable',
         durationMinutes: 180,
     },
     {
@@ -485,6 +508,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
                 : tags.amenity === 'biergarten'
                   ? 'Bira Bahçesi'
                   : 'Bar',
+        keep: 'notable',
         durationMinutes: 90,
     },
     // 10. Çarşı ve pazar
@@ -494,23 +518,8 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.MARKET,
         ui: UiCategory.ACTIVITY,
         label: 'Pazar & Çarşı',
+        keep: 'notable',
         durationMinutes: 60,
-    },
-    {
-        key: 'shop',
-        values: ['mall'],
-        deck: DeckCategory.MARKET,
-        ui: UiCategory.ACTIVITY,
-        label: 'Alışveriş Merkezi',
-        durationMinutes: 120,
-    },
-    {
-        key: 'shop',
-        values: ['souvenir', 'gift'],
-        deck: DeckCategory.MARKET,
-        ui: UiCategory.ACTIVITY,
-        label: 'Hediyelik Eşya',
-        durationMinutes: 20,
     },
     {
         key: 'shop',
@@ -518,6 +527,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.MARKET,
         ui: UiCategory.ACTIVITY,
         label: 'Antikacı',
+        keep: 'notable',
         durationMinutes: 30,
     },
     {
@@ -526,14 +536,7 @@ export const OSM_CATEGORY_RULES: readonly OsmCategoryRule[] = [
         deck: DeckCategory.MARKET,
         ui: UiCategory.ACTIVITY,
         label: 'El Sanatları',
-        durationMinutes: 30,
-    },
-    {
-        key: 'shop',
-        values: ['books'],
-        deck: DeckCategory.MARKET,
-        ui: UiCategory.ACTIVITY,
-        label: 'Kitapçı',
+        keep: 'notable',
         durationMinutes: 30,
     },
 ];
@@ -548,6 +551,7 @@ const HERITAGE_FALLBACK_RULE: OsmCategoryRule = {
     deck: DeckCategory.HISTORIC,
     ui: UiCategory.DESTINATION,
     label: 'Tarihi Yapı',
+    keep: 'all',
     durationMinutes: 30,
 };
 
@@ -573,19 +577,31 @@ export function resolveOsmName(tags: OsmTags): string | null {
 }
 
 /**
- * OSM etiketlerini uygulama kategorilerine çevirir. Adsız, erişimi kapalı veya
- * hiçbir kurala uymayan elemanlar için `null` döner (aktarılmaz).
+ * OSM etiketlerini uygulama kategorilerine çevirir. Adsız, erişimi kapalı,
+ * hiçbir kurala uymayan ya da kuralın küratörlük koşulunu (`keep`) sağlamayan
+ * elemanlar için `null` döner (aktarılmaz). `areaM2` alan geometrili
+ * elemanların yüzölçümüdür (park/bahçe eşiği için).
  */
-export function classifyOsmPlace(tags: OsmTags): OsmPlaceClassification | null {
+export function classifyOsmPlace(
+    tags: OsmTags,
+    context: { areaM2?: number | null } = {},
+): OsmPlaceClassification | null {
     if (!resolveOsmName(tags)) return null;
     if (EXCLUDED_ACCESS_VALUES.has((tags.access ?? '').trim().toLowerCase())) {
         return null;
     }
 
+    const notable = isNotableOsmPlace(tags);
     const matched = OSM_CATEGORY_RULES.filter((rule) => {
         const value = tags[rule.key]?.trim().toLowerCase();
         if (!value || !rule.values.includes(value)) return false;
-        return rule.accept ? rule.accept(tags) : true;
+        if (rule.accept && !rule.accept(tags)) return false;
+        if (rule.keep === 'all') return true;
+        if (notable) return true;
+        return (
+            rule.keep === 'notable_or_large' &&
+            (context.areaM2 ?? 0) >= LARGE_AREA_THRESHOLD_M2
+        );
     });
     if (matched.length === 0 && tags.heritage?.trim()) {
         matched.push(HERITAGE_FALLBACK_RULE);

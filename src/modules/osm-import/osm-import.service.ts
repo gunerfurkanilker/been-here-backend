@@ -35,8 +35,11 @@ export interface OsmImportResult {
     features_read: number;
     places_upserted: number;
     places_skipped: number;
+    /** Görülmeyen ve hiçbir rota/listede geçmeyen, silinen OSM mekanları */
+    places_deleted: number;
+    /** Görülmeyen ama rota/listede geçtiği için kapalıya çekilenler */
     places_deactivated: number;
-    deactivation_skipped: boolean;
+    cleanup_skipped: boolean;
     photos_added: number;
 }
 
@@ -66,8 +69,52 @@ interface OsmPlaceRow {
 const RECORD_SEPARATOR = String.fromCharCode(0x1e);
 const UPSERT_BATCH_SIZE = 500;
 const BOUNDARY_BATCH_SIZE = 20;
-/** Bu oranın altında mekan gelirse (bozuk dosya vb.) pasife çekme atlanır. */
-const MIN_SEEN_RATIO_FOR_DEACTIVATION = 0.5;
+/** Dosyadaki eleman sayısı aktif mekanların bu oranından azsa (bozuk dosya) temizlik atlanır. */
+const MIN_SEEN_RATIO_FOR_CLEANUP = 0.5;
+
+const EARTH_RADIUS_M = 6_378_137;
+
+function ringAreaM2(ring: unknown): number {
+    if (!Array.isArray(ring) || ring.length < 4) return 0;
+    const rad = Math.PI / 180;
+    let total = 0;
+    for (let i = 0; i < ring.length - 1; i++) {
+        const [lon1, lat1] = ring[i] as number[];
+        const [lon2, lat2] = ring[i + 1] as number[];
+        total +=
+            (lon2 - lon1) *
+            rad *
+            (2 + Math.sin(lat1 * rad) + Math.sin(lat2 * rad));
+    }
+    return Math.abs((total * EARTH_RADIUS_M * EARTH_RADIUS_M) / 2);
+}
+
+function polygonAreaM2(rings: unknown): number {
+    if (!Array.isArray(rings) || rings.length === 0) return 0;
+    const list = rings as unknown[];
+    let area = ringAreaM2(list[0]);
+    for (let i = 1; i < list.length; i++) area -= ringAreaM2(list[i]);
+    return Math.max(0, area);
+}
+
+/** GeoJSON Polygon/MultiPolygon yüzölçümü (m², küresel yaklaşık); diğerleri 0. */
+export function geoJsonAreaM2(
+    geometry: { type: string; coordinates: unknown } | null,
+): number {
+    if (!geometry) return 0;
+    if (geometry.type === 'Polygon') return polygonAreaM2(geometry.coordinates);
+    if (
+        geometry.type === 'MultiPolygon' &&
+        Array.isArray(geometry.coordinates)
+    ) {
+        let area = 0;
+        for (const polygon of geometry.coordinates as unknown[]) {
+            area += polygonAreaM2(polygon);
+        }
+        return area;
+    }
+    return 0;
+}
 
 /**
  * OpenStreetMap mekan aktarımı:
@@ -77,7 +124,7 @@ const MIN_SEEN_RATIO_FOR_DEACTIVATION = 0.5;
  * 4. İdari sınırları `osm_admin_boundaries` tablosuna yükle (ülke bazında yenile).
  * 5. Mekanları `places` tablosuna `osm_type + osm_id` anahtarıyla upsert et;
  *    il/ilçe PostGIS ile sınırlardan, ad kendi coğrafya tablolarımızdan eşlenir.
- * 6. Bu koşuda görülmeyen OSM mekanlarını pasife çek (CLOSED_PERMANENTLY).
+ * 6. Bu koşuda görülmeyen OSM mekanlarını sil; rota/listede geçenleri kapalıya çek.
  * 7. Wikidata/Commons'tan landmark fotoğrafları çek.
  */
 @Injectable()
@@ -183,12 +230,11 @@ export class OsmImportService {
                 hasCountryBoundary,
             );
 
-            const { deactivated, skippedDeactivation } =
-                await this.deactivateMissingPlaces(
-                    country,
-                    startedAt,
-                    upserted,
-                );
+            const cleanup = await this.retireMissingPlaces(
+                country,
+                startedAt,
+                featuresRead,
+            );
 
             let photosAdded = 0;
             if (
@@ -217,8 +263,9 @@ export class OsmImportService {
                 features_read: featuresRead,
                 places_upserted: upserted,
                 places_skipped: skipped,
-                places_deactivated: deactivated,
-                deactivation_skipped: skippedDeactivation,
+                places_deleted: cleanup.deleted,
+                places_deactivated: cleanup.deactivated,
+                cleanup_skipped: cleanup.skipped,
                 photos_added: photosAdded,
             };
             this.logger.log(
@@ -439,7 +486,9 @@ export class OsmImportService {
             return null;
         }
         const tags = this.toTags(props);
-        const classification = classifyOsmPlace(tags);
+        const classification = classifyOsmPlace(tags, {
+            areaM2: geoJsonAreaM2(feature.geometry),
+        });
         const name = resolveOsmName(tags);
         if (!classification || !name) return null;
 
@@ -643,40 +692,62 @@ export class OsmImportService {
     }
 
     /**
-     * Bu koşuda görülmeyen (OSM'den silinmiş ya da artık kategorimize uymayan)
-     * OSM mekanlarını kalıcı kapalıya çeker. Rota ve listelerdeki bağlar korunur.
-     * Gelen mekan sayısı aktif sayının yarısından azsa (bozuk/eksik dosya)
-     * toplu pasife çekme yapılmaz.
+     * Bu koşuda görülmeyen (OSM'den silinmiş ya da artık küratörlük
+     * kurallarına uymayan) OSM mekanlarını temizler:
+     * - Hiçbir rota durağında, konaklamada veya listede geçmiyorsa silinir
+     *   (aksi halde aramada "kapalı" olarak kalabalık yapardı).
+     * - Bir kullanıcı içeriğinde geçiyorsa bağ kopmasın diye silinmez,
+     *   kalıcı kapalıya (`CLOSED_PERMANENTLY`) çekilir.
+     * osmium'dan gelen ham eleman sayısı aktif mekan sayısının yarısından
+     * azsa (bozuk/eksik dosya) temizlik yapılmaz.
      */
-    private async deactivateMissingPlaces(
+    private async retireMissingPlaces(
         country: OsmImportCountry,
         seenAt: Date,
-        upserted: number,
-    ): Promise<{ deactivated: number; skippedDeactivation: boolean }> {
+        featuresRead: number,
+    ): Promise<{ deleted: number; deactivated: number; skipped: boolean }> {
         const counts: Array<{ active: string }> = await this.dataSource.query(
             `SELECT COUNT(*)::text AS active FROM places WHERE source = 'osm' AND country_code = $1 AND status = 'ACTIVE'`,
             [country.code],
         );
         const active = Number(counts[0]?.active ?? 0);
-        if (active > 0 && upserted < active * MIN_SEEN_RATIO_FOR_DEACTIVATION) {
+        if (active > 0 && featuresRead < active * MIN_SEEN_RATIO_FOR_CLEANUP) {
             this.logger.warn(
-                `${country.code}: yalnızca ${upserted}/${active} mekan görüldü; pasife çekme atlandı.`,
+                `${country.code}: dosyada yalnızca ${featuresRead} eleman var (aktif ${active}); temizlik atlandı.`,
             );
-            return { deactivated: 0, skippedDeactivation: true };
+            return { deleted: 0, deactivated: 0, skipped: true };
         }
-        const rows: unknown[] = await this.dataSource.query(
-            `UPDATE places SET status = 'CLOSED_PERMANENTLY', updated_at = now()
-             WHERE source = 'osm' AND country_code = $1 AND status = 'ACTIVE'
-               AND (osm_last_seen_at IS NULL OR osm_last_seen_at < $2::timestamptz)
-             RETURNING 1`,
-            [country.code, seenAt.toISOString()],
+        const unseen = `source = 'osm' AND country_code = $1
+               AND (osm_last_seen_at IS NULL OR osm_last_seen_at < $2::timestamptz)`;
+        const referenced = `(
+                EXISTS (SELECT 1 FROM route_stops rs WHERE rs.place_id = places.id)
+                OR EXISTS (SELECT 1 FROM route_stays st WHERE st.place_id = places.id)
+                OR EXISTS (SELECT 1 FROM place_list_items li WHERE li.place_id = places.id)
+            )`;
+        const params = [country.code, seenAt.toISOString()];
+        const deletedRows: unknown[] = await this.dataSource.query(
+            `DELETE FROM places WHERE ${unseen} AND NOT ${referenced} RETURNING 1`,
+            params,
         );
-        const deactivated = Array.isArray(rows)
-            ? Array.isArray(rows[0])
-                ? (rows[0] as unknown[]).length
-                : rows.length
-            : 0;
-        return { deactivated, skippedDeactivation: false };
+        const deactivatedRows: unknown[] = await this.dataSource.query(
+            `UPDATE places SET status = 'CLOSED_PERMANENTLY', updated_at = now()
+             WHERE ${unseen} AND status = 'ACTIVE' AND ${referenced}
+             RETURNING 1`,
+            params,
+        );
+        return {
+            deleted: this.affectedCount(deletedRows),
+            deactivated: this.affectedCount(deactivatedRows),
+            skipped: false,
+        };
+    }
+
+    /** TypeORM UPDATE/DELETE ... RETURNING sonucu `[rows, count]` olabilir. */
+    private affectedCount(rows: unknown[]): number {
+        if (!Array.isArray(rows)) return 0;
+        return Array.isArray(rows[0])
+            ? (rows[0] as unknown[]).length
+            : rows.length;
     }
 
     private userAgent(): string {

@@ -8,7 +8,7 @@ import {
     parseCommonsImageInfo,
 } from './osm-commons-photo.service';
 import { resolveOsmImportCountry } from './osm-import.countries';
-import { OsmImportService } from './osm-import.service';
+import { geoJsonAreaM2, OsmImportService } from './osm-import.service';
 import {
     parseOsmOpeningHours,
     resolveUtcOffsetMinutes,
@@ -174,6 +174,27 @@ describe('OsmImportService.buildPlaceRow', () => {
                 180,
             ),
         ).toBeNull();
+    });
+});
+
+describe('geoJsonAreaM2', () => {
+    it('computes polygon area in square meters', () => {
+        // ~0.01° x 0.01° kare, 38. enlemde yaklaşık 1,1 km x 0,88 km
+        const area = geoJsonAreaM2({
+            type: 'Polygon',
+            coordinates: [
+                [
+                    [27, 38],
+                    [27.01, 38],
+                    [27.01, 38.01],
+                    [27, 38.01],
+                    [27, 38],
+                ],
+            ],
+        });
+        expect(area).toBeGreaterThan(900_000);
+        expect(area).toBeLessThan(1_050_000);
+        expect(geoJsonAreaM2({ type: 'Point', coordinates: [27, 38] })).toBe(0);
     });
 });
 
