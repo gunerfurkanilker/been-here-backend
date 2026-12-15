@@ -243,3 +243,15 @@ export function matchesDeckCategories(
         return typeSet.has(t) || suffixes.some((s) => t.endsWith(s));
     });
 }
+
+/**
+ * Mekanın Google türlerinden girdiği deste kategorileri (enum sırasıyla).
+ * Mobil arama listesindeki tür hapları bu alanı kullanır.
+ */
+export function resolvePlaceDeckCategories(
+    googleTypes: readonly unknown[] | null | undefined,
+): DeckCategory[] {
+    return (Object.values(DeckCategory) as DeckCategory[]).filter((category) =>
+        matchesDeckCategories(googleTypes, [category]),
+    );
+}

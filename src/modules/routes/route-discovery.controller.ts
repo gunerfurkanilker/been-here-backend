@@ -44,9 +44,9 @@ export class RouteDiscoveryController {
     @Get('discovery-deck/flagged')
     @ApiOperation({
         summary:
-            'Keşif Destesi Flaglenen Mekanlar: seçili ülkelerdeki flaglenmiş mekanlar',
+            'Keşif Destesi Keşif Listelerin: seçili ülkelerdeki kaydedilmiş (flaglenmiş) mekanlar',
         description:
-            'Kullanıcının kişisel listelerine (Flag / Kaydedilenler) eklediği mekanları, destede seçili ülkelerle sınırlı olarak deste kart formatında döner. En son flaglenen önce gelir; her öğe flagged_in_list_ids taşır (flag kaldırmak için).',
+            'Kullanıcının kişisel listelerine (Flag / Kaydedilenler) eklediği mekanları, destede seçili ülkelerle sınırlı olarak deste kart formatında döner. En son kaydedilen önce gelir; her öğe flagged_in_lists (id, title) taşır. lists: kullanıcının tüm listeleri ve kapsam içi mekan sayıları (liste hapları için).',
     })
     getFlaggedPlacesForDeck(
         @CurrentUser() user: User,

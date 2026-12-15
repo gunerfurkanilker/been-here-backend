@@ -33,8 +33,13 @@ function makeItem(place_id: string, list_id: string): PlaceListItem {
     };
 }
 
-function makeService(items: PlaceListItem[], places: Place[]) {
+function makeService(
+    items: PlaceListItem[],
+    places: Place[],
+    lists: { id: string; title: string }[] = [],
+) {
     const listItemRepo = { find: jest.fn().mockResolvedValue(items) };
+    const listRepo = { find: jest.fn().mockResolvedValue(lists) };
     const placeRepo = { find: jest.fn().mockResolvedValue(places) };
     const service = new RouteDiscoveryDeckService(
         {} as never,
@@ -49,6 +54,7 @@ function makeService(items: PlaceListItem[], places: Place[]) {
         undefined,
         undefined,
         listItemRepo as never,
+        listRepo as never,
     );
     return { service, listItemRepo, placeRepo };
 }
@@ -78,6 +84,11 @@ describe('Discovery deck — flagged places', () => {
                     ui_category: UiCategory.ACCOMMODATION,
                 }),
             ],
+            [
+                { id: 'list-a', title: 'Kafe Listesi' },
+                { id: 'list-b', title: 'Müze Listesi' },
+                { id: 'list-c', title: 'Boş Liste' },
+            ],
         );
 
         const result = await service.getFlaggedPlacesForDeck(user, {
@@ -95,7 +106,16 @@ describe('Discovery deck — flagged places', () => {
             name: 'Café Demel',
             is_flagged: true,
             flagged_in_list_ids: ['list-a', 'list-b'],
+            flagged_in_lists: [
+                { id: 'list-a', title: 'Kafe Listesi' },
+                { id: 'list-b', title: 'Müze Listesi' },
+            ],
         });
+        expect(result.lists).toEqual([
+            { id: 'list-a', title: 'Kafe Listesi', item_count: 2 },
+            { id: 'list-b', title: 'Müze Listesi', item_count: 1 },
+            { id: 'list-c', title: 'Boş Liste', item_count: 0 },
+        ]);
     });
 
     it('returns all countries when none are selected and skips inactive places', async () => {
@@ -110,12 +130,34 @@ describe('Discovery deck — flagged places', () => {
         expect(result.items.map((i) => i.id)).toEqual(['a']);
     });
 
+    it('tags deck items with their deck categories from Google types', async () => {
+        const { service } = makeService(
+            [makeItem('cafe', 'l')],
+            [
+                makePlace({
+                    id: 'cafe',
+                    google_types: ['cafe', 'art_museum'],
+                }),
+            ],
+        );
+        const result = await service.getFlaggedPlacesForDeck(user, {});
+        expect(result.items[0].deck_categories).toEqual([
+            'MUSEUM_ART',
+            'CAFE_PASTRY',
+        ]);
+    });
+
     it('returns an empty list without querying places when nothing is flagged', async () => {
         const { service, placeRepo } = makeService([], []);
         const result = await service.getFlaggedPlacesForDeck(user, {
             countries: 'AT',
         });
-        expect(result).toEqual({ mode: 'PLACES', items: [], count: 0 });
+        expect(result).toEqual({
+            mode: 'PLACES',
+            items: [],
+            count: 0,
+            lists: [],
+        });
         expect(placeRepo.find).not.toHaveBeenCalled();
     });
 });

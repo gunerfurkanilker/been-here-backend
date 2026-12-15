@@ -20,6 +20,7 @@ import {
     DeckCategory,
     parseDeckCategories,
     resolveDeckCategoryMatchers,
+    resolvePlaceDeckCategories,
 } from '../../../common/constants/deck-categories.constants';
 import {
     ACCOMMODATION_GOOGLE_TYPES_ARRAY,
@@ -38,6 +39,7 @@ import {
 } from '../../../common/enums';
 import { GamificationService } from '../../gamification/gamification.service';
 import { PlaceListItem } from '../../places/entities/place-list-item.entity';
+import { PlaceList } from '../../places/entities/place-list.entity';
 import { Place } from '../../places/entities/place.entity';
 import { PlaceAutoSeedService } from '../../places/services/place-auto-seed.service';
 import { PlaceGoogleSyncService } from '../../places/services/place-google-sync.service';
@@ -104,6 +106,9 @@ export class RouteDiscoveryDeckService {
         @Optional()
         @InjectRepository(PlaceListItem)
         private readonly placeListItemRepo?: Repository<PlaceListItem>,
+        @Optional()
+        @InjectRepository(PlaceList)
+        private readonly placeListRepo?: Repository<PlaceList>,
     ) {}
 
     /**
@@ -592,6 +597,7 @@ export class RouteDiscoveryDeckService {
             name: localizedName,
             country_name: countryName,
             estimated_duration_minutes: place.estimated_duration_minutes ?? 90,
+            deck_categories: resolvePlaceDeckCategories(place.google_types),
             supported_modes: [
                 'ORIGINAL_ROUTE',
                 ...(author ? ['TRAVELER_ROUTES'] : []),
@@ -704,10 +710,12 @@ export class RouteDiscoveryDeckService {
     }
 
     /**
-     * Keşif Destesi "Flaglenen Mekanlar": kullanıcının kişisel listelerine
-     * (Flag / Kaydedilenler) eklediği mekanlar, destede seçili ülkelerle sınırlı
-     * olarak deste kart formatında döner. En son flaglenen mekan önce gelir;
-     * her öğe, mekanın bulunduğu liste kimliklerini (`flagged_in_list_ids`) taşır.
+     * Keşif Destesi "Keşif Listelerin" (bayrak butonu): kullanıcının kişisel
+     * listelerine (Flag / Kaydedilenler) eklediği mekanlar, destede seçili
+     * ülkelerle sınırlı olarak deste kart formatında döner. En son kaydedilen
+     * önce gelir; her öğe bulunduğu listeleri (`flagged_in_lists`) taşır.
+     * `lists`: kullanıcının tüm listeleri (oluşturulma sırasıyla) ve her
+     * listedeki kapsam içi mekan sayısı (liste hapları için).
      */
     async getFlaggedPlacesForDeck(
         user: User,
@@ -722,13 +730,24 @@ export class RouteDiscoveryDeckService {
         );
 
         if (!this.placeListItemRepo || !user?.id) {
-            return { mode: 'PLACES', items: [], count: 0 };
+            return { mode: 'PLACES', items: [], count: 0, lists: [] };
         }
 
-        const listItems = await this.placeListItemRepo.find({
-            where: { user_id: user.id },
-            order: { created_at: 'DESC' },
-        });
+        const [listItems, userLists] = await Promise.all([
+            this.placeListItemRepo.find({
+                where: { user_id: user.id },
+                order: { created_at: 'DESC' },
+            }),
+            this.placeListRepo
+                ? this.placeListRepo.find({
+                      where: { user_id: user.id },
+                      order: { created_at: 'ASC' },
+                  })
+                : Promise.resolve([] as PlaceList[]),
+        ]);
+        const listTitleById = new Map(
+            userLists.map((list) => [list.id, list.title]),
+        );
 
         const listIdsByPlaceId = new Map<string, string[]>();
         for (const item of listItems) {
@@ -739,13 +758,10 @@ export class RouteDiscoveryDeckService {
         }
 
         const placeIds = Array.from(listIdsByPlaceId.keys());
-        if (placeIds.length === 0) {
-            return { mode: 'PLACES', items: [], count: 0 };
-        }
-
-        const places = await this.placeRepo.find({
-            where: { id: In(placeIds) },
-        });
+        const places =
+            placeIds.length > 0
+                ? await this.placeRepo.find({ where: { id: In(placeIds) } })
+                : [];
         const placesById = new Map(places.map((p) => [p.id, p]));
 
         // Deste kuralı: konaklama mekanları desteye (ve rotaya ekleme akışına) girmez.
@@ -765,13 +781,32 @@ export class RouteDiscoveryDeckService {
                     countryCodes.has((place.country_code ?? '').toUpperCase())
                 );
             })
-            .map((place) => ({
-                ...this.toDeckPlaceItem(place, lang, null),
-                is_flagged: true,
-                flagged_in_list_ids: listIdsByPlaceId.get(place.id) ?? [],
-            }));
+            .map((place) => {
+                const listIds = listIdsByPlaceId.get(place.id) ?? [];
+                return {
+                    ...this.toDeckPlaceItem(place, lang, null),
+                    is_flagged: true,
+                    flagged_in_list_ids: listIds,
+                    flagged_in_lists: listIds.map((id) => ({
+                        id,
+                        title: listTitleById.get(id) ?? '',
+                    })),
+                };
+            });
 
-        return { mode: 'PLACES', items, count: items.length };
+        const countByListId = new Map<string, number>();
+        for (const item of items) {
+            for (const id of item.flagged_in_list_ids) {
+                countByListId.set(id, (countByListId.get(id) ?? 0) + 1);
+            }
+        }
+        const lists = userLists.map((list) => ({
+            id: list.id,
+            title: list.title,
+            item_count: countByListId.get(list.id) ?? 0,
+        }));
+
+        return { mode: 'PLACES', items, count: items.length, lists };
     }
 
     private async buildRoutesDiscoveryDeck(
