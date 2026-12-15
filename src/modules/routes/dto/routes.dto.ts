@@ -735,6 +735,16 @@ export class DiscoveryDeckQueryDto {
     exclude_for_route_id?: string;
 
     /**
+     * Virgülle ayrılmış mekan ID'leri: sonuçlardan hariç tutulur (Elle Mekan
+     * Arama "Daha fazla sonuç gör": destede zaten olan mekanlar tekrar gelmez).
+     * Geçersiz ID'ler yok sayılır.
+     */
+    @IsOptional()
+    @IsString()
+    @MaxLength(15000)
+    exclude_ids?: string;
+
+    /**
      * Mekan adları için yerelleştirme dil kodu (Varsayılan: "tr").
      */
     @IsOptional()
