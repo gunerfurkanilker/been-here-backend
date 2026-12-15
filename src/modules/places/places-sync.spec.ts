@@ -818,7 +818,11 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             };
             const configService = {
                 get: jest.fn((key: string) =>
-                    key === 'googlePlaces.apiKey' ? 'test-key' : undefined,
+                    key === 'googlePlaces.apiKey'
+                        ? 'test-key'
+                        : key === 'googlePlaces.enabled'
+                          ? true
+                          : undefined,
                 ),
             };
             const enrichmentMapper = new PlaceEnrichmentMapper();
@@ -1071,7 +1075,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
             const service = new PlaceGoogleSyncService(
                 placeRepo as never,
-                new ConfigService({ googlePlaces: { apiKey } }),
+                new ConfigService({ googlePlaces: { enabled: true, apiKey } }),
                 enrichmentMapper,
                 candidatePolicy,
             );
@@ -1198,7 +1202,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
             const service = new PlaceGoogleSyncService(
                 placeRepo as never,
-                new ConfigService({ googlePlaces: { apiKey } }),
+                new ConfigService({ googlePlaces: { enabled: true, apiKey } }),
                 enrichmentMapper,
                 candidatePolicy,
             );
@@ -1240,7 +1244,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             const serviceWithKey = new PlaceGoogleSyncService(
                 placeRepo as never,
                 new ConfigService({
-                    googlePlaces: { apiKey: 'configured-key' },
+                    googlePlaces: { enabled: true, apiKey: 'configured-key' },
                 }),
                 enrichmentMapper,
                 candidatePolicy,
@@ -1417,7 +1421,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
             const service = new PlaceGoogleSyncService(
                 placeRepo as never,
-                new ConfigService({ googlePlaces: { apiKey } }),
+                new ConfigService({ googlePlaces: { enabled: true, apiKey } }),
                 enrichmentMapper,
                 candidatePolicy,
             );
@@ -1466,7 +1470,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
             const service = new PlacesService(
                 placeRepo as never,
-                new ConfigService({ googlePlaces: { apiKey } }),
+                new ConfigService({ googlePlaces: { enabled: true, apiKey } }),
                 enrichmentMapper,
                 candidatePolicy,
             );
@@ -1516,7 +1520,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
             const service = new PlaceGoogleSyncService(
                 placeRepo as never,
-                new ConfigService({ googlePlaces: { apiKey } }),
+                new ConfigService({ googlePlaces: { enabled: true, apiKey } }),
                 enrichmentMapper,
                 candidatePolicy,
             );
@@ -1803,7 +1807,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
             const service = new PlaceGoogleSyncService(
                 placeRepo as never,
-                new ConfigService({ googlePlaces: { apiKey } }),
+                new ConfigService({ googlePlaces: { enabled: true, apiKey } }),
                 enrichmentMapper,
                 candidatePolicy,
             );
@@ -1891,7 +1895,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
             const service = new PlaceGoogleSyncService(
                 placeRepo as never,
-                new ConfigService({ googlePlaces: { apiKey } }),
+                new ConfigService({ googlePlaces: { enabled: true, apiKey } }),
                 enrichmentMapper,
                 candidatePolicy,
             );
@@ -2201,7 +2205,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
             const service = new PlaceGoogleSyncService(
                 placeRepo as never,
-                new ConfigService({ googlePlaces: { apiKey } }),
+                new ConfigService({ googlePlaces: { enabled: true, apiKey } }),
                 enrichmentMapper,
                 candidatePolicy,
                 undefined,
@@ -2268,7 +2272,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             const enrichmentMapper = new PlaceEnrichmentMapper();
             const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
             const configService = new ConfigService({
-                googlePlaces: { apiKey: 'photo-filter-key' },
+                googlePlaces: { enabled: true, apiKey: 'photo-filter-key' },
             });
             const service = new PlacesService(
                 placeRepo as never,
@@ -2752,7 +2756,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             const service = new PlacesService(
                 placeRepo as never,
                 new ConfigService({
-                    googlePlaces: { apiKey: 'cleanup-test-key' },
+                    googlePlaces: { enabled: true, apiKey: 'cleanup-test-key' },
                 }),
                 enrichmentMapper,
                 candidatePolicy,
@@ -2916,7 +2920,9 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             const placeRepo = createInMemoryPlaceRepo();
             const fetchSpy = jest.spyOn(global, 'fetch');
 
-            const configService = new ConfigService({});
+            const configService = new ConfigService({
+                googlePlaces: { enabled: true },
+            });
             const enrichmentMapper = new PlaceEnrichmentMapper();
             const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
             const googleSyncService = new PlaceGoogleSyncService(
@@ -2951,7 +2957,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             const fetchSpy = jest.spyOn(global, 'fetch');
 
             const configService = new ConfigService({
-                googlePlaces: { apiKey: 'test-key' },
+                googlePlaces: { enabled: true, apiKey: 'test-key' },
             });
             const enrichmentMapper = new PlaceEnrichmentMapper();
             const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
@@ -3211,7 +3217,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 });
 
             const configService = new ConfigService({
-                googlePlaces: { apiKey },
+                googlePlaces: { enabled: true, apiKey },
             });
             const enrichmentMapper = new PlaceEnrichmentMapper();
             const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
@@ -3338,7 +3344,10 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 } as Response);
 
                 const configService = new ConfigService({
-                    googlePlaces: { apiKey: 'test-rate-limit-key' },
+                    googlePlaces: {
+                        enabled: true,
+                        apiKey: 'test-rate-limit-key',
+                    },
                 });
                 const enrichmentMapper = new PlaceEnrichmentMapper();
                 const candidatePolicy = new PlaceCandidatePolicy(
@@ -3431,7 +3440,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 });
 
             const configService = new ConfigService({
-                googlePlaces: { apiKey: 'test-partial-429-key' },
+                googlePlaces: { enabled: true, apiKey: 'test-partial-429-key' },
             });
             const enrichmentMapper = new PlaceEnrichmentMapper();
             const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
@@ -3507,7 +3516,7 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
                 });
 
             const configService = new ConfigService({
-                googlePlaces: { apiKey: 'test-lock-key' },
+                googlePlaces: { enabled: true, apiKey: 'test-lock-key' },
             });
             const enrichmentMapper = new PlaceEnrichmentMapper();
             const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);
@@ -3572,7 +3581,10 @@ describe('Places Module — Mobile PlaceDiscoveryItem & UserFavoritePlaceList Sy
             });
 
             const configService = new ConfigService({
-                googlePlaces: { apiKey: 'test-multi-target-key' },
+                googlePlaces: {
+                    enabled: true,
+                    apiKey: 'test-multi-target-key',
+                },
             });
             const enrichmentMapper = new PlaceEnrichmentMapper();
             const candidatePolicy = new PlaceCandidatePolicy(enrichmentMapper);

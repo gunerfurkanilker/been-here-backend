@@ -329,7 +329,7 @@ describe('Discovery deck manual search — Google Places in selected locations',
         const enrichmentMapper = new PlaceEnrichmentMapper();
         const service = new PlaceGoogleSyncService(
             placeRepo as never,
-            new ConfigService({ googlePlaces: { apiKey: 'k' } }),
+            new ConfigService({ googlePlaces: { enabled: true, apiKey: 'k' } }),
             enrichmentMapper,
             new PlaceCandidatePolicy(enrichmentMapper),
         );

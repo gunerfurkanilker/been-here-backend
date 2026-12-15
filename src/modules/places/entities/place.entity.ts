@@ -60,9 +60,10 @@ export class Place {
         type: 'geography',
         spatialFeatureType: 'Point',
         srid: 4326,
+        nullable: true,
     })
     @Index({ spatial: true })
-    location!: Point;
+    location!: Point | null;
 
     @Column({ type: 'varchar', nullable: true })
     country_code!: string | null; // Örn: 'TR', 'IT'

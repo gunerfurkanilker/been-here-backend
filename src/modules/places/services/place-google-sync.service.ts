@@ -5,6 +5,7 @@ import {
     Logger,
     NotFoundException,
     Optional,
+    ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -50,6 +51,14 @@ export class PlaceGoogleSyncService {
         private readonly geographyService?: GeographyService,
     ) {}
 
+    /**
+     * Google Places bağımlılığı askıdayken (GOOGLE_PLACES_ENABLED != true)
+     * hiçbir Google çağrısı yapılmaz; mevcut DB verisi olduğu gibi kullanılır.
+     */
+    public isGooglePlacesEnabled(): boolean {
+        return this.configService.get<boolean>('googlePlaces.enabled') === true;
+    }
+
     public isPlaceStale(lastSyncedAt: Date): boolean {
         const refreshDays = this.configService.get<number>(
             'googlePlaces.lazyRefreshDays',
@@ -63,6 +72,9 @@ export class PlaceGoogleSyncService {
         placeId: string,
         googlePlaceId: string,
     ): Promise<void> {
+        if (!this.isGooglePlacesEnabled()) {
+            return;
+        }
         try {
             if (this.placeRefreshQueue) {
                 await this.placeRefreshQueue.add(
@@ -103,6 +115,11 @@ export class PlaceGoogleSyncService {
     ): Promise<
         Array<Place & PlaceWarningsInfo & PlaceDiscoveryEnrichedFields>
     > {
+        if (!this.isGooglePlacesEnabled()) {
+            throw new ServiceUnavailableException(
+                'Google Haritalar araması şu anda devre dışı.',
+            );
+        }
         const trimmedQuery = dto.query?.trim() ?? '';
         if (trimmedQuery.length < 3) {
             throw new BadRequestException(
@@ -421,6 +438,9 @@ export class PlaceGoogleSyncService {
         if (!place) {
             return null;
         }
+        if (!this.isGooglePlacesEnabled()) {
+            return place;
+        }
 
         const apiKey = this.configService
             .get<string>('googlePlaces.apiKey')
@@ -585,7 +605,7 @@ export class PlaceGoogleSyncService {
             currentGallery.length,
             currentUrls.length,
         );
-        if (currentCount >= minPhotos) {
+        if (currentCount >= minPhotos || !this.isGooglePlacesEnabled()) {
             return current;
         }
 

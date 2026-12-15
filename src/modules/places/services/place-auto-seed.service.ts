@@ -59,6 +59,13 @@ export class PlaceAutoSeedService {
     public async seedTopRatedPlacesForLocations(
         options: SeedTopRatedPlacesOptions,
     ): Promise<SeedTopRatedPlacesResult> {
+        if (this.configService?.get<boolean>('googlePlaces.enabled') !== true) {
+            return {
+                seededCount: 0,
+                savedPlaces: [],
+                skippedReason: 'GOOGLE_PLACES_DISABLED',
+            };
+        }
         const apiKey = this.configService
             ?.get<string>('googlePlaces.apiKey')
             ?.trim();
