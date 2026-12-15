@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="been-here-test">
+  <!-- Ülke/il/ilçe sınırı için kare: (27.0,38.0)-(28.0,39.0) -->
+  <node id="1" version="1" lat="38.0" lon="27.0"/>
+  <node id="2" version="1" lat="38.0" lon="28.0"/>
+  <node id="3" version="1" lat="39.0" lon="28.0"/>
+  <node id="4" version="1" lat="39.0" lon="27.0"/>
+  <!-- İlçe: (27.0,38.0)-(27.5,38.5) -->
+  <node id="5" version="1" lat="38.0" lon="27.5"/>
+  <node id="6" version="1" lat="38.5" lon="27.5"/>
+  <node id="7" version="1" lat="38.5" lon="27.0"/>
+  <way id="100" version="1"><nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="1"/></way>
+  <way id="101" version="1"><nd ref="1"/><nd ref="5"/><nd ref="6"/><nd ref="7"/><nd ref="1"/></way>
+  <relation id="1000" version="1">
+    <member type="way" ref="100" role="outer"/>
+    <tag k="type" v="boundary"/><tag k="boundary" v="administrative"/><tag k="admin_level" v="2"/>
+    <tag k="name" v="Türkiye"/><tag k="ISO3166-1" v="TR"/>
+  </relation>
+  <relation id="1001" version="1">
+    <member type="way" ref="100" role="outer"/>
+    <tag k="type" v="boundary"/><tag k="boundary" v="administrative"/><tag k="admin_level" v="4"/>
+    <tag k="name" v="İzmir"/><tag k="ISO3166-2" v="TR-35"/>
+  </relation>
+  <relation id="1002" version="1">
+    <member type="way" ref="101" role="outer"/>
+    <tag k="type" v="boundary"/><tag k="boundary" v="administrative"/><tag k="admin_level" v="6"/>
+    <tag k="name" v="Konak"/>
+  </relation>
+
+  <!-- Kafe (nokta), açılış saatli, ilçe içinde -->
+  <node id="10" version="1" lat="38.2" lon="27.2">
+    <tag k="amenity" v="cafe"/><tag k="name" v="Deniz Kafe"/><tag k="name:en" v="Sea Cafe"/>
+    <tag k="opening_hours" v="Mo-Fr 08:00-22:00; Sa,Su 09:00-23:00"/>
+  </node>
+  <!-- Adsız kafe: alınmaz -->
+  <node id="11" version="1" lat="38.2" lon="27.3"><tag k="amenity" v="cafe"/></node>
+  <!-- Wikidata'sız mahalle camisi: alınmaz -->
+  <node id="12" version="1" lat="38.7" lon="27.7">
+    <tag k="amenity" v="place_of_worship"/><tag k="religion" v="muslim"/><tag k="name" v="Mahalle Camii"/>
+  </node>
+  <!-- Wikidata'lı cami: alınır (HISTORIC) -->
+  <node id="13" version="1" lat="38.7" lon="27.8">
+    <tag k="amenity" v="place_of_worship"/><tag k="religion" v="muslim"/><tag k="name" v="Hisar Camii"/>
+    <tag k="wikidata" v="Q123"/>
+  </node>
+  <!-- Özel bahçe: alınmaz -->
+  <node id="14" version="1" lat="38.6" lon="27.6">
+    <tag k="leisure" v="garden"/><tag k="access" v="private"/><tag k="name" v="Özel Bahçe"/>
+  </node>
+  <!-- Ülke dışı müze: alınmaz -->
+  <node id="15" version="1" lat="40.5" lon="29.5">
+    <tag k="tourism" v="museum"/><tag k="name" v="Dış Müze"/>
+  </node>
+  <!-- Müze (kapalı yol / alan), il içinde ilçe dışında -->
+  <node id="20" version="1" lat="38.80" lon="27.80"/>
+  <node id="21" version="1" lat="38.80" lon="27.81"/>
+  <node id="22" version="1" lat="38.81" lon="27.81"/>
+  <node id="23" version="1" lat="38.81" lon="27.80"/>
+  <way id="200" version="1">
+    <nd ref="20"/><nd ref="21"/><nd ref="22"/><nd ref="23"/><nd ref="20"/>
+    <tag k="tourism" v="museum"/><tag k="name" v="Arkeoloji Müzesi"/><tag k="building" v="yes"/>
+    <tag k="heritage" v="2"/><tag k="wikimedia_commons" v="File:Arkeoloji Muzesi.jpg"/>
+  </way>
+  <!-- Yar (açık çizgi) -->
+  <node id="30" version="1" lat="38.3" lon="27.6"/>
+  <node id="31" version="1" lat="38.31" lon="27.62"/>
+  <way id="300" version="1">
+    <nd ref="30"/><nd ref="31"/>
+    <tag k="natural" v="cliff"/><tag k="name" v="Kızıl Yar"/>
+  </way>
+</osm>

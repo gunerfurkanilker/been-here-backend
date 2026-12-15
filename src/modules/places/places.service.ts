@@ -176,7 +176,7 @@ export class PlacesService {
             totalCount = places.length;
         }
         const rawFetchedCount = places.length;
-        places = places.filter((p) => this.enrichmentMapper.hasPlacePhoto(p));
+        places = places.filter((p) => this.enrichmentMapper.isListablePlace(p));
         const filteredOutCount = rawFetchedCount - places.length;
         if (filteredOutCount > 0) {
             totalCount = Math.max(0, totalCount - filteredOutCount);
@@ -342,7 +342,7 @@ export class PlacesService {
             hasMore = places.length === limit;
         }
         const rawFetchedCount = places.length;
-        places = places.filter((p) => this.enrichmentMapper.hasPlacePhoto(p));
+        places = places.filter((p) => this.enrichmentMapper.isListablePlace(p));
         const filteredOutCount = rawFetchedCount - places.length;
         if (filteredOutCount > 0) {
             totalCount = Math.max(0, totalCount - filteredOutCount);
@@ -433,7 +433,7 @@ export class PlacesService {
 
         const nearbyRaw = await qb.getMany();
         const nearby = nearbyRaw.filter((p) => {
-            if (!this.enrichmentMapper.hasPlacePhoto(p)) {
+            if (!this.enrichmentMapper.isListablePlace(p)) {
                 return false;
             }
             const coords = p.location?.coordinates;
@@ -498,6 +498,7 @@ export class PlacesService {
 
         if (
             triggerLazyRefresh &&
+            place.google_place_id &&
             this.placeGoogleSyncService?.isPlaceStale(place.last_synced_at)
         ) {
             void this.placeGoogleSyncService.enqueueLazyRefresh(
@@ -768,8 +769,9 @@ export class PlacesService {
     }
 
     private applyHasPhotoFilter(qb: SelectQueryBuilder<Place>): void {
+        // OSM mekanları fotoğrafsız da listelenir (bkz. isListablePlace).
         qb.andWhere(
-            `(jsonb_array_length(COALESCE(place.photo_urls, '[]'::jsonb)) > 0 OR jsonb_array_length(COALESCE(place.media_gallery, '[]'::jsonb)) > 0)`,
+            `(place.source = 'osm' OR jsonb_array_length(COALESCE(place.photo_urls, '[]'::jsonb)) > 0 OR jsonb_array_length(COALESCE(place.media_gallery, '[]'::jsonb)) > 0)`,
         );
     }
 

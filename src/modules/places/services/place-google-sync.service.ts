@@ -445,7 +445,7 @@ export class PlaceGoogleSyncService {
         const apiKey = this.configService
             .get<string>('googlePlaces.apiKey')
             ?.trim();
-        if (apiKey) {
+        if (apiKey && place.google_place_id) {
             try {
                 const fields =
                     'id,displayName,businessStatus,types,location,regularOpeningHours,utcOffsetMinutes,addressComponents,rating,userRatingCount,editorialSummary,formattedAddress,shortFormattedAddress,primaryTypeDisplayName,photos';

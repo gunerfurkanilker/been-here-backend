@@ -13,6 +13,25 @@ export interface PlaceMediaGalleryItem {
     url: string;
     author_username?: string | null;
     author_display_name?: string | null;
+    /** Fotoğrafın kaynağı: gezgin yüklemesi yoksa `wikimedia_commons`. */
+    provider?: string | null;
+    /** Lisans kısa adı (örn. "CC BY-SA 4.0"); Commons fotoğraflarında zorunlu atıf. */
+    license?: string | null;
+    license_url?: string | null;
+    /** Fotoğrafın kaynak sayfası (Commons dosya sayfası). */
+    source_url?: string | null;
+}
+
+/** Mekan verisinin kaynağı. */
+export enum PlaceSource {
+    GOOGLE = 'google',
+    OSM = 'osm',
+}
+
+/** OSM açılış saatinden çözülen periyot (Google `regularOpeningHours.periods` biçimi; 0 = Pazar). */
+export interface PlaceOpeningPeriod {
+    open: { day: number; hour: number; minute: number };
+    close?: { day: number; hour: number; minute: number };
 }
 
 export interface PlaceAiOverviewBullet {
@@ -37,14 +56,50 @@ export interface PlaceAiOverviewEntry {
 }
 
 @Entity('places')
+@Index('UQ_PLACES_OSM_ELEMENT', ['osm_type', 'osm_id'], { unique: true })
 export class Place {
     @PrimaryGeneratedColumn('uuid')
     id!: string;
 
-    // Evrensel tekillik kalkanı: Aynı mekan farklı dilde aransa bile asla mükerrer kaydedilmez
-    @Column({ unique: true })
+    // Evrensel tekillik kalkanı: Aynı mekan farklı dilde aransa bile asla mükerrer kaydedilmez.
+    // OSM kaynaklı mekanlarda boştur (Google ToS: yalnızca place_id saklanabilir).
+    @Column({ type: 'varchar', unique: true, nullable: true })
     @Index()
-    google_place_id!: string;
+    google_place_id!: string | null;
+
+    // Verinin kaynağı: 'google' (askıdaki eski kayıtlar) | 'osm' (OpenStreetMap aktarımı)
+    @Column({ type: 'varchar', length: 16, default: PlaceSource.GOOGLE })
+    @Index()
+    source!: PlaceSource;
+
+    // OSM eleman türü ('node' | 'way' | 'relation') + kimliği: aktarımın eşleştirme anahtarı
+    @Column({ type: 'varchar', length: 8, nullable: true })
+    osm_type!: string | null;
+
+    @Column({ type: 'bigint', nullable: true })
+    osm_id!: string | null;
+
+    // Aktarımda süzülen ham OSM etiketleri (ad, opening_hours, wikidata, cuisine vb.)
+    @Column({ type: 'jsonb', nullable: true })
+    osm_tags!: Record<string, string> | null;
+
+    // Wikidata öğesi (örn. "Q12345"): Commons fotoğrafı ve Wikipedia özeti için
+    @Column({ type: 'varchar', length: 32, nullable: true })
+    @Index()
+    wikidata_id!: string | null;
+
+    // OSM etiketlerinden türetilen deste kategorileri (DeckCategory): ["MUSEUM_ART", "HISTORIC"]
+    @Column({ type: 'jsonb', default: [] })
+    @Index('IDX_PLACES_DECK_CATEGORIES', { synchronize: false })
+    deck_categories!: string[];
+
+    // Mekanın son haftalık OSM aktarımında görüldüğü an; görülmeyenler pasife çekilir
+    @Column({ type: 'timestamptz', nullable: true })
+    osm_last_seen_at!: Date | null;
+
+    // Commons fotoğrafı en son ne zaman arandı (bulunamasa bile tekrar tekrar sorgulanmasın)
+    @Column({ type: 'timestamptz', nullable: true })
+    photos_checked_at!: Date | null;
 
     // DB'ye ilk kaydedildiği dildeki varsayılan isim (Fallback)
     @Column()
@@ -139,9 +194,14 @@ export class Place {
     // Çalışma günleri, saatleri ve kapalı olduğu günler:
     // { "weekday_descriptions": ["Pazartesi: Kapalı", "Salı: 08:30–17:30"], "closed_days": ["Pazartesi"] }
     @Column({ type: 'jsonb', nullable: true })
+    // OSM kaynaklı mekanlarda ayrıca ham `osm` metni, çözülebildiyse `periods` ve
+    // "şimdi açık" rozeti için `utc_offset_minutes` bulunur.
     opening_hours!: {
         weekday_descriptions?: string[];
         closed_days?: string[];
+        periods?: PlaceOpeningPeriod[];
+        utc_offset_minutes?: number;
+        osm?: string;
     } | null;
 
     // Google Places API'den dönen ham veri

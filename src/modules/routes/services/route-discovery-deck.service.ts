@@ -398,9 +398,11 @@ export class RouteDiscoveryDeckService {
                 (suffix) =>
                     `LOWER(dc) LIKE '%${suffix.replace(/_/g, '\\_')}' ESCAPE '\\'`,
             );
+            // OSM mekanlarında kategori aktarımda `deck_categories` kolonuna yazılır;
+            // eski Google kayıtları için `google_types` eşlemesi korunur.
             qb.andWhere(
-                `EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(place.google_types) = 'array' THEN place.google_types ELSE '[]'::jsonb END) AS dc WHERE ${['LOWER(dc) IN (:...deckCategoryTypes)', ...suffixConditions].join(' OR ')})`,
-                { deckCategoryTypes },
+                `(jsonb_exists_any(place.deck_categories, ARRAY[:...deckCategoryValues]::text[]) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(place.google_types) = 'array' THEN place.google_types ELSE '[]'::jsonb END) AS dc WHERE ${['LOWER(dc) IN (:...deckCategoryTypes)', ...suffixConditions].join(' OR ')}))`,
+                { deckCategoryTypes, deckCategoryValues: deckCategories },
             );
         }
 
@@ -636,7 +638,11 @@ export class RouteDiscoveryDeckService {
             name: localizedName,
             country_name: countryName,
             estimated_duration_minutes: place.estimated_duration_minutes ?? 90,
-            deck_categories: resolvePlaceDeckCategories(place.google_types),
+            deck_categories:
+                Array.isArray(place.deck_categories) &&
+                place.deck_categories.length > 0
+                    ? place.deck_categories
+                    : resolvePlaceDeckCategories(place.google_types),
             supported_modes: [
                 'ORIGINAL_ROUTE',
                 ...(author ? ['TRAVELER_ROUTES'] : []),

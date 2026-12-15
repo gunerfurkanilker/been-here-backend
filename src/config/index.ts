@@ -73,6 +73,26 @@ export const placeOverviewConfig = registerAs('placeOverview', () => ({
     libreTranslateApiKey: process.env.LIBRETRANSLATE_API_KEY ?? '',
 }));
 
+export const osmImportConfig = registerAs('osmImport', () => ({
+    // Haftalık OSM mekan aktarımı (Geofabrik → osmium → places). Sunucuda açılmalı;
+    // geliştirmede varsayılan kapalı (ülke dosyası yüzlerce MB).
+    enabled: process.env.OSM_IMPORT_ENABLED === 'true',
+    // Aktarılacak ülkeler (ISO2, virgülle); desteklenenler osm-import.countries.ts içinde.
+    countries: (process.env.OSM_IMPORT_COUNTRIES ?? 'TR')
+        .split(',')
+        .map((c) => c.trim().toUpperCase())
+        .filter(Boolean),
+    // BullMQ cron deseni (varsayılan: her pazartesi 04:00, İstanbul saati)
+    cron: process.env.OSM_IMPORT_CRON ?? '0 4 * * 1',
+    cronTimeZone: process.env.OSM_IMPORT_CRON_TZ ?? 'Europe/Istanbul',
+    geofabrikBaseUrl:
+        process.env.OSM_IMPORT_GEOFABRIK_URL ?? 'https://download.geofabrik.de',
+    workDir: process.env.OSM_IMPORT_WORK_DIR ?? '',
+    osmiumBin: process.env.OSM_IMPORT_OSMIUM_BIN ?? 'osmium',
+    // Wikidata/Commons'tan landmark fotoğrafı + lisans bilgisi çekme
+    commonsPhotos: (process.env.OSM_IMPORT_COMMONS_PHOTOS ?? 'true') === 'true',
+}));
+
 export const r2Config = registerAs('r2', () => ({
     accountId: process.env.R2_ACCOUNT_ID ?? '',
     accessKeyId: process.env.R2_ACCESS_KEY_ID ?? '',

@@ -17,7 +17,11 @@ import {
     UiCategory,
 } from '../../../common/enums';
 import { EXTENDED_DURATION_GOOGLE_TYPES } from '../constants/places.constants';
-import { Place, PlaceMediaGalleryItem } from '../entities/place.entity';
+import {
+    Place,
+    PlaceMediaGalleryItem,
+    PlaceSource,
+} from '../entities/place.entity';
 import {
     GoogleAddressComponent,
     PlaceDiscoveryEnrichedFields,
@@ -445,6 +449,19 @@ export class PlaceEnrichmentMapper {
                 Math.sin(dLng / 2);
         const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
         return Math.round(6371 * c * 100) / 100;
+    }
+
+    /**
+     * Mekan listelerde gösterilebilir mi? Eski Google kayıtları fotoğrafsızsa
+     * gizlenir; OSM mekanlarının çoğunun fotoğrafı yoktur, mobil "Fotoğraf yok"
+     * yazar, bu yüzden OSM kaynaklı mekanlar her zaman listelenir.
+     */
+    public isListablePlace(place: {
+        source?: string | null;
+        photo_urls?: unknown;
+        media_gallery?: unknown;
+    }): boolean {
+        return place.source === PlaceSource.OSM || this.hasPlacePhoto(place);
     }
 
     public hasPlacePhoto(place: {

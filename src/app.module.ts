@@ -11,6 +11,7 @@ import {
     firebaseConfig,
     geminiConfig,
     googlePlacesConfig,
+    osmImportConfig,
     placeOverviewConfig,
     quotasConfig,
     r2Config,
@@ -25,6 +26,7 @@ import { FirebaseAuthGuard } from './common/guards/firebase-auth.guard';
 import { SubscriptionTierGuard } from './common/guards/subscription-tier.guard';
 import { UsersModule } from './modules/users/users.module';
 import { PlacesModule } from './modules/places/places.module';
+import { OsmImportModule } from './modules/osm-import/osm-import.module';
 import { RoutesModule } from './modules/routes/routes.module';
 import { GamificationModule } from './modules/gamification/gamification.module';
 import { MediaModule } from './modules/media/media.module';
@@ -42,6 +44,7 @@ import { GeographyModule } from './modules/geography/geography.module';
                 googlePlacesConfig,
                 geminiConfig,
                 placeOverviewConfig,
+                osmImportConfig,
                 r2Config,
                 quotasConfig,
             ],
@@ -94,6 +97,7 @@ import { GeographyModule } from './modules/geography/geography.module';
         }),
         UsersModule,
         PlacesModule,
+        OsmImportModule,
         RoutesModule,
         GamificationModule,
         MediaModule,
