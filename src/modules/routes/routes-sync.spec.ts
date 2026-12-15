@@ -2515,6 +2515,37 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
             expect(item.traveler_author_username).toBe('marco_top');
         });
 
+        it('getDiscoveryDeck(mode=PLACES) excludes exclude_ids (valid UUIDs only)', async () => {
+            const { discoveryDeckService, placeQbMock } =
+                createRoutesServiceHarness({ qbPlaces: [] });
+            const a = '11111111-1111-4111-8111-111111111111';
+            const b = '22222222-2222-4222-8222-222222222222';
+
+            await discoveryDeckService.getDiscoveryDeck({
+                mode: 'PLACES',
+                q: 'Kule',
+                sort: 'HYPE',
+                exclude_ids: `${a}, ${b},not-a-uuid,${a}`,
+            });
+
+            const call = placeQbMock.andWhere.mock.calls.find(
+                (c: [string]) => c[0] === 'place.id NOT IN (:...excludeIds)',
+            ) as [string, { excludeIds: string[] }] | undefined;
+            expect(call?.[1].excludeIds).toEqual([a, b]);
+
+            placeQbMock.andWhere.mockClear();
+            await discoveryDeckService.getDiscoveryDeck({
+                mode: 'PLACES',
+                exclude_ids: 'x,y',
+            });
+            expect(
+                placeQbMock.andWhere.mock.calls.some(
+                    (c: [string]) =>
+                        c[0] === 'place.id NOT IN (:...excludeIds)',
+                ),
+            ).toBe(false);
+        });
+
         it('getDiscoveryDeck(mode=PLACES) pages HYPE search results with offset and reports has_more / next_offset', async () => {
             const makeRow = (id: string) => ({
                 id,

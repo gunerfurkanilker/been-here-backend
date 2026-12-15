@@ -59,6 +59,9 @@ import { RoutePlanningMapper } from '../mappers/route-planning.mapper';
 import { DeckTravelerSummary } from '../types/routes.types';
 import { RouteEnrichmentService } from './route-enrichment.service';
 
+const UUID_PATTERN =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 interface ParsedDiscoveryDeckFilters {
     limit: number;
     shadowbanThreshold: number;
@@ -323,6 +326,18 @@ export class RouteDiscoveryDeckService {
             qb.andWhere('place.id NOT IN (:...evaluatedPlaceIds)', {
                 evaluatedPlaceIds: Array.from(evaluatedPlaceIds),
             });
+        }
+
+        const excludeIds = Array.from(
+            new Set(
+                (query.exclude_ids ?? '')
+                    .split(',')
+                    .map((id) => id.trim())
+                    .filter((id) => UUID_PATTERN.test(id)),
+            ),
+        );
+        if (excludeIds.length > 0) {
+            qb.andWhere('place.id NOT IN (:...excludeIds)', { excludeIds });
         }
 
         if (selectedContinents.length > 0) {
