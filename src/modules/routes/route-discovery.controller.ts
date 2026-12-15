@@ -12,6 +12,7 @@ import { CurrentUser, Public } from '../../common/decorators';
 import { User } from '../users/entities/user.entity';
 import {
     DeckTravelersQueryDto,
+    DiscoveryDeckFlaggedQueryDto,
     DiscoveryDeckGoogleSearchDto,
     DiscoveryDeckQueryDto,
     SwipeRouteDto,
@@ -37,6 +38,21 @@ export class RouteDiscoveryController {
         @CurrentUser() user?: User | null,
     ) {
         return this.discoveryDeckService.getDiscoveryDeck(query, user);
+    }
+
+    @ApiBearerAuth('bearer')
+    @Get('discovery-deck/flagged')
+    @ApiOperation({
+        summary:
+            'Keşif Destesi Keşif Listelerin: seçili ülkelerdeki kaydedilmiş (flaglenmiş) mekanlar',
+        description:
+            'Kullanıcının kişisel listelerine (Flag / Kaydedilenler) eklediği mekanları, destede seçili ülkelerle sınırlı olarak deste kart formatında döner. En son kaydedilen önce gelir; her öğe flagged_in_lists (id, title) taşır. lists: kullanıcının tüm listeleri ve kapsam içi mekan sayıları (liste hapları için).',
+    })
+    getFlaggedPlacesForDeck(
+        @CurrentUser() user: User,
+        @Query() query: DiscoveryDeckFlaggedQueryDto,
+    ) {
+        return this.discoveryDeckService.getFlaggedPlacesForDeck(user, query);
     }
 
     @ApiBearerAuth('bearer')

@@ -794,6 +794,22 @@ export class DiscoveryDeckGoogleSearchDto {
     lang?: string = 'tr';
 }
 
+/**
+ * Keşif Destesi "Flaglenen Mekanlar": kullanıcının flaglediği mekanlar, destede
+ * seçili ülkelerle sınırlı olarak listelenir.
+ */
+export class DiscoveryDeckFlaggedQueryDto {
+    /** Virgülle ayrılmış ISO ülke kodları (ör. "AT,HU"). Boşsa tüm ülkeler. */
+    @IsOptional()
+    @IsString()
+    @MaxLength(1000)
+    countries?: string;
+
+    @IsOptional()
+    @IsString()
+    lang?: string = 'tr';
+}
+
 export class DeckTravelersQueryDto {
     /**
      * Virgülle ayrılmış ISO ülke kodları veya ülke adları (Örn: "GB,ES,TR").

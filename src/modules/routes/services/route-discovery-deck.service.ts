@@ -20,6 +20,7 @@ import {
     DeckCategory,
     parseDeckCategories,
     resolveDeckCategoryMatchers,
+    resolvePlaceDeckCategories,
 } from '../../../common/constants/deck-categories.constants';
 import {
     ACCOMMODATION_GOOGLE_TYPES_ARRAY,
@@ -37,12 +38,15 @@ import {
     normalizeUiCategory,
 } from '../../../common/enums';
 import { GamificationService } from '../../gamification/gamification.service';
+import { PlaceListItem } from '../../places/entities/place-list-item.entity';
+import { PlaceList } from '../../places/entities/place-list.entity';
 import { Place } from '../../places/entities/place.entity';
 import { PlaceAutoSeedService } from '../../places/services/place-auto-seed.service';
 import { PlaceGoogleSyncService } from '../../places/services/place-google-sync.service';
 import { User } from '../../users/entities/user.entity';
 import {
     DeckTravelersQueryDto,
+    DiscoveryDeckFlaggedQueryDto,
     DiscoveryDeckGoogleSearchDto,
     DiscoveryDeckQueryDto,
     SwipeRouteDto,
@@ -99,6 +103,12 @@ export class RouteDiscoveryDeckService {
         private readonly routeStatsRepo?: Repository<RouteStats>,
         @Optional()
         private readonly placeGoogleSyncService?: PlaceGoogleSyncService,
+        @Optional()
+        @InjectRepository(PlaceListItem)
+        private readonly placeListItemRepo?: Repository<PlaceListItem>,
+        @Optional()
+        @InjectRepository(PlaceList)
+        private readonly placeListRepo?: Repository<PlaceList>,
     ) {}
 
     /**
@@ -587,6 +597,7 @@ export class RouteDiscoveryDeckService {
             name: localizedName,
             country_name: countryName,
             estimated_duration_minutes: place.estimated_duration_minutes ?? 90,
+            deck_categories: resolvePlaceDeckCategories(place.google_types),
             supported_modes: [
                 'ORIGINAL_ROUTE',
                 ...(author ? ['TRAVELER_ROUTES'] : []),
@@ -696,6 +707,106 @@ export class RouteDiscoveryDeckService {
                 label: t.label,
             })),
         };
+    }
+
+    /**
+     * Keşif Destesi "Keşif Listelerin" (bayrak butonu): kullanıcının kişisel
+     * listelerine (Flag / Kaydedilenler) eklediği mekanlar, destede seçili
+     * ülkelerle sınırlı olarak deste kart formatında döner. En son kaydedilen
+     * önce gelir; her öğe bulunduğu listeleri (`flagged_in_lists`) taşır.
+     * `lists`: kullanıcının tüm listeleri (oluşturulma sırasıyla) ve her
+     * listedeki kapsam içi mekan sayısı (liste hapları için).
+     */
+    async getFlaggedPlacesForDeck(
+        user: User,
+        query: DiscoveryDeckFlaggedQueryDto,
+    ) {
+        const lang = (query.lang ?? 'tr').trim().toLowerCase() || 'tr';
+        const countryCodes = new Set(
+            (query.countries ?? '')
+                .split(',')
+                .map((c) => c.trim().toUpperCase())
+                .filter((c) => /^[A-Z]{2}$/.test(c)),
+        );
+
+        if (!this.placeListItemRepo || !user?.id) {
+            return { mode: 'PLACES', items: [], count: 0, lists: [] };
+        }
+
+        const [listItems, userLists] = await Promise.all([
+            this.placeListItemRepo.find({
+                where: { user_id: user.id },
+                order: { created_at: 'DESC' },
+            }),
+            this.placeListRepo
+                ? this.placeListRepo.find({
+                      where: { user_id: user.id },
+                      order: { created_at: 'ASC' },
+                  })
+                : Promise.resolve([] as PlaceList[]),
+        ]);
+        const listTitleById = new Map(
+            userLists.map((list) => [list.id, list.title]),
+        );
+
+        const listIdsByPlaceId = new Map<string, string[]>();
+        for (const item of listItems) {
+            if (!item.place_id) continue;
+            const ids = listIdsByPlaceId.get(item.place_id) ?? [];
+            if (!ids.includes(item.list_id)) ids.push(item.list_id);
+            listIdsByPlaceId.set(item.place_id, ids);
+        }
+
+        const placeIds = Array.from(listIdsByPlaceId.keys());
+        const places =
+            placeIds.length > 0
+                ? await this.placeRepo.find({ where: { id: In(placeIds) } })
+                : [];
+        const placesById = new Map(places.map((p) => [p.id, p]));
+
+        // Deste kuralı: konaklama mekanları desteye (ve rotaya ekleme akışına) girmez.
+        const items = placeIds
+            .map((id) => placesById.get(id))
+            .filter((place): place is Place => {
+                if (!place || place.status !== PlaceStatus.ACTIVE) return false;
+                const category = (place.ui_category ?? '').toUpperCase();
+                if (
+                    category === String(UiCategory.ACCOMMODATION) ||
+                    category === 'STAY'
+                ) {
+                    return false;
+                }
+                return (
+                    countryCodes.size === 0 ||
+                    countryCodes.has((place.country_code ?? '').toUpperCase())
+                );
+            })
+            .map((place) => {
+                const listIds = listIdsByPlaceId.get(place.id) ?? [];
+                return {
+                    ...this.toDeckPlaceItem(place, lang, null),
+                    is_flagged: true,
+                    flagged_in_list_ids: listIds,
+                    flagged_in_lists: listIds.map((id) => ({
+                        id,
+                        title: listTitleById.get(id) ?? '',
+                    })),
+                };
+            });
+
+        const countByListId = new Map<string, number>();
+        for (const item of items) {
+            for (const id of item.flagged_in_list_ids) {
+                countByListId.set(id, (countByListId.get(id) ?? 0) + 1);
+            }
+        }
+        const lists = userLists.map((list) => ({
+            id: list.id,
+            title: list.title,
+            item_count: countByListId.get(list.id) ?? 0,
+        }));
+
+        return { mode: 'PLACES', items, count: items.length, lists };
     }
 
     private async buildRoutesDiscoveryDeck(
