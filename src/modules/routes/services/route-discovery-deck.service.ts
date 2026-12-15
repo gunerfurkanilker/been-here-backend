@@ -435,17 +435,35 @@ export class RouteDiscoveryDeckService {
             );
         }
 
+        // Sıralı (HYPE) modda `offset` ile sayfalama yapılır (Elle Mekan Arama
+        // "Daha fazla sonuç gör"); RANDOM her istekte farklı sıra verdiğinden
+        // sayfalanamaz. Bir fazla satır çekilerek `has_more` hesaplanır.
+        const isPaged = query.sort !== 'RANDOM';
+        const offset = isPaged ? Math.max(0, query.offset ?? 0) : 0;
         if (query.sort === 'RANDOM') {
             qb.orderBy('RANDOM()');
         } else {
             qb.orderBy('place.verified_hype_score', 'DESC');
+            qb.addOrderBy('place.id', 'ASC');
         }
+        const fetchPage = async () => {
+            const rows = await qb
+                .offset(offset)
+                .limit(limit + (isPaged ? 1 : 0))
+                .getMany();
+            return {
+                rows: rows.slice(0, limit),
+                more: isPaged && rows.length > limit,
+            };
+        };
 
-        let places = await qb.limit(limit).getMany();
+        let page = await fetchPage();
+        let places = page.rows;
 
         let seededFromGoogleCount = 0;
         const shouldAutoSeedFromGoogle =
             places.length < 5 &&
+            offset === 0 &&
             !isTravelerRoutesOnly &&
             !keyword &&
             !query.vibe &&
@@ -470,7 +488,8 @@ export class RouteDiscoveryDeckService {
                     );
                 seededFromGoogleCount = seedResult?.seededCount ?? 0;
                 if (seededFromGoogleCount > 0) {
-                    places = await qb.limit(limit).getMany();
+                    page = await fetchPage();
+                    places = page.rows;
                 }
             } catch (error) {
                 const message =
@@ -570,6 +589,9 @@ export class RouteDiscoveryDeckService {
             excluded_evaluated_places_count: evaluatedPlaceIds.size,
             can_fetch_from_google: enrichedPlaces.length < 5,
             seeded_from_google_count: seededFromGoogleCount,
+            offset,
+            has_more: page.more,
+            next_offset: page.more ? offset + places.length : null,
         };
     }
 

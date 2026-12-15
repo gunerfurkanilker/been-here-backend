@@ -112,6 +112,7 @@ function createQueryBuilderMock<T>(
         setParameters: jest.fn().mockReturnThis(),
         skip: jest.fn().mockReturnThis(),
         take: jest.fn().mockReturnThis(),
+        offset: jest.fn().mockReturnThis(),
         limit: jest.fn().mockReturnThis(),
         getOne: jest.fn().mockResolvedValue(items[0] ?? null),
         getMany: jest.fn().mockResolvedValue(items),
@@ -2512,6 +2513,68 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
             expect(item.traveler_author).toBe('Marco Top');
             expect(item.traveler_author_id).toBe('author-boosted');
             expect(item.traveler_author_username).toBe('marco_top');
+        });
+
+        it('getDiscoveryDeck(mode=PLACES) pages HYPE search results with offset and reports has_more / next_offset', async () => {
+            const makeRow = (id: string) => ({
+                id,
+                default_name: id,
+                name_translations: {},
+                country_code: 'TR',
+                city: 'İstanbul',
+                ui_category: UiCategory.DESTINATION,
+                estimated_duration_minutes: 60,
+                verified_hype_score: 10,
+                status: PlaceStatus.ACTIVE,
+            });
+            const { discoveryDeckService, placeQbMock } =
+                createRoutesServiceHarness({
+                    qbPlaces: [makeRow('p-1'), makeRow('p-2'), makeRow('p-3')],
+                });
+
+            const first = await discoveryDeckService.getDiscoveryDeck({
+                mode: 'PLACES',
+                q: 'Kule',
+                sort: 'HYPE',
+                countries: 'TR',
+                cities: 'İstanbul',
+                offset: 4,
+                limit: 2,
+            });
+            expect(placeQbMock.offset).toHaveBeenCalledWith(4);
+            expect(placeQbMock.limit).toHaveBeenCalledWith(3);
+            expect(placeQbMock.addOrderBy).toHaveBeenCalledWith(
+                'place.id',
+                'ASC',
+            );
+            expect(first.items.map((i) => (i as { id: string }).id)).toEqual([
+                'p-1',
+                'p-2',
+            ]);
+            expect(first).toMatchObject({
+                offset: 4,
+                has_more: true,
+                next_offset: 6,
+            });
+
+            const last = await discoveryDeckService.getDiscoveryDeck({
+                mode: 'PLACES',
+                q: 'Kule',
+                sort: 'HYPE',
+                offset: 6,
+                limit: 5,
+            });
+            expect(last).toMatchObject({ has_more: false, next_offset: null });
+
+            placeQbMock.offset.mockClear();
+            const random = await discoveryDeckService.getDiscoveryDeck({
+                mode: 'PLACES',
+                sort: 'RANDOM',
+                offset: 10,
+                limit: 2,
+            });
+            expect(placeQbMock.offset).toHaveBeenCalledWith(0);
+            expect(random).toMatchObject({ offset: 0, has_more: false });
         });
 
         it('getDiscoveryDeck(mode=PLACES) enforces accommodation exclusion, hard/non-curated primaryType exclusions, landmark exception, and strict Discovery Deck allowlist', async () => {
