@@ -3,7 +3,6 @@ import {
     Logger,
     NotFoundException,
     Optional,
-    ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -19,16 +18,7 @@ import {
 import {
     DeckCategory,
     parseDeckCategories,
-    resolveDeckCategoryMatchers,
-    resolvePlaceDeckCategories,
 } from '../../../common/constants/deck-categories.constants';
-import {
-    ACCOMMODATION_GOOGLE_TYPES_ARRAY,
-    DISCOVERY_DECK_ALLOWED_GOOGLE_TYPES_ARRAY,
-    EXCLUDED_NON_CURATED_GOOGLE_TYPES_ARRAY,
-    HARD_EXCLUDED_PRIMARY_GOOGLE_TYPES_ARRAY,
-    HIGH_VALUE_LANDMARK_TYPES_ARRAY,
-} from '../../../common/constants/place-types.constants';
 import {
     GLOBAL_RANK_LABELS,
     GlobalRank,
@@ -41,13 +31,10 @@ import { GamificationService } from '../../gamification/gamification.service';
 import { PlaceListItem } from '../../places/entities/place-list-item.entity';
 import { PlaceList } from '../../places/entities/place-list.entity';
 import { Place } from '../../places/entities/place.entity';
-import { PlaceAutoSeedService } from '../../places/services/place-auto-seed.service';
-import { PlaceGoogleSyncService } from '../../places/services/place-google-sync.service';
 import { User } from '../../users/entities/user.entity';
 import {
     DeckTravelersQueryDto,
     DiscoveryDeckFlaggedQueryDto,
-    DiscoveryDeckGoogleSearchDto,
     DiscoveryDeckQueryDto,
     SwipeRouteDto,
 } from '../dto/routes.dto';
@@ -100,12 +87,8 @@ export class RouteDiscoveryDeckService {
         @InjectRepository(User)
         private readonly userRepo?: Repository<User>,
         @Optional()
-        private readonly placeAutoSeedService?: PlaceAutoSeedService,
-        @Optional()
         @InjectRepository(RouteStats)
         private readonly routeStatsRepo?: Repository<RouteStats>,
-        @Optional()
-        private readonly placeGoogleSyncService?: PlaceGoogleSyncService,
         @Optional()
         @InjectRepository(PlaceListItem)
         private readonly placeListItemRepo?: Repository<PlaceListItem>,
@@ -241,7 +224,6 @@ export class RouteDiscoveryDeckService {
             limit,
             shadowbanThreshold,
             evaluatedPlaceIds,
-            originalCaseRequestedCities,
             requestedCities,
             selectedContinents,
             continentCountryCodes,
@@ -292,34 +274,6 @@ export class RouteDiscoveryDeckService {
             .andWhere(
                 "UPPER(COALESCE(place.ui_category, '')) NOT IN (:...excludedCategories)",
                 { excludedCategories: [UiCategory.ACCOMMODATION, 'STAY'] },
-            )
-            .andWhere(
-                `NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(place.google_types, '[]'::jsonb)) AS gt WHERE LOWER(gt) IN (:...accommodationGoogleTypes))`,
-                {
-                    accommodationGoogleTypes: ACCOMMODATION_GOOGLE_TYPES_ARRAY,
-                },
-            )
-            .andWhere(
-                "LOWER(COALESCE(place.raw_google_payload->>'primaryType', '')) NOT IN (:...hardExcludedPrimaryTypes)",
-                {
-                    hardExcludedPrimaryTypes:
-                        HARD_EXCLUDED_PRIMARY_GOOGLE_TYPES_ARRAY,
-                },
-            )
-            .andWhere(
-                `(LOWER(COALESCE(place.raw_google_payload->>'primaryType', '')) NOT IN (:...excludedNonCuratedTypes) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(place.google_types, '[]'::jsonb)) AS hl WHERE LOWER(hl) IN (:...highValueLandmarkTypes)))`,
-                {
-                    excludedNonCuratedTypes:
-                        EXCLUDED_NON_CURATED_GOOGLE_TYPES_ARRAY,
-                    highValueLandmarkTypes: HIGH_VALUE_LANDMARK_TYPES_ARRAY,
-                },
-            )
-            .andWhere(
-                `(jsonb_typeof(COALESCE(place.google_types, '[]'::jsonb)) <> 'array' OR jsonb_array_length(COALESCE(place.google_types, '[]'::jsonb)) = 0 OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(place.google_types, '[]'::jsonb)) AS at WHERE LOWER(at) IN (:...discoveryDeckAllowedTypes) OR ((LOWER(at) LIKE '%\\_restaurant' ESCAPE '\\' AND LOWER(at) <> 'fast_food_restaurant') OR LOWER(at) LIKE '%\\_cafe' ESCAPE '\\' OR LOWER(at) LIKE '%\\_bar' ESCAPE '\\' OR LOWER(at) LIKE '%\\_museum' ESCAPE '\\' OR LOWER(at) LIKE '%\\_beach' ESCAPE '\\' OR LOWER(at) LIKE '%\\_temple' ESCAPE '\\' OR LOWER(at) LIKE '%\\_shrine' ESCAPE '\\')))`,
-                {
-                    discoveryDeckAllowedTypes:
-                        DISCOVERY_DECK_ALLOWED_GOOGLE_TYPES_ARRAY,
-                },
             );
 
         if (evaluatedPlaceIds.size > 0) {
@@ -392,17 +346,10 @@ export class RouteDiscoveryDeckService {
         }
 
         if (deckCategories.length > 0) {
-            const { types: deckCategoryTypes, suffixes } =
-                resolveDeckCategoryMatchers(deckCategories);
-            const suffixConditions = suffixes.map(
-                (suffix) =>
-                    `LOWER(dc) LIKE '%${suffix.replace(/_/g, '\\_')}' ESCAPE '\\'`,
-            );
-            // OSM mekanlarında kategori aktarımda `deck_categories` kolonuna yazılır;
-            // eski Google kayıtları için `google_types` eşlemesi korunur.
+            // Kategoriler OSM aktarımında `deck_categories` kolonuna yazılır.
             qb.andWhere(
-                `(jsonb_exists_any(place.deck_categories, ARRAY[:...deckCategoryValues]::text[]) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(place.google_types) = 'array' THEN place.google_types ELSE '[]'::jsonb END) AS dc WHERE ${['LOWER(dc) IN (:...deckCategoryTypes)', ...suffixConditions].join(' OR ')}))`,
-                { deckCategoryTypes, deckCategoryValues: deckCategories },
+                `jsonb_exists_any(place.deck_categories, ARRAY[:...deckCategoryValues]::text[])`,
+                { deckCategoryValues: deckCategories },
             );
         }
 
@@ -461,6 +408,8 @@ export class RouteDiscoveryDeckService {
             qb.orderBy('RANDOM()');
         } else {
             qb.orderBy('place.verified_hype_score', 'DESC');
+            // Gezgin doğrulaması yoksa Wikidata popülerliği (sitelinks) öne çıkarır.
+            qb.addOrderBy('place.wikidata_sitelinks', 'DESC');
             qb.addOrderBy('place.id', 'ASC');
         }
         const fetchPage = async () => {
@@ -474,48 +423,8 @@ export class RouteDiscoveryDeckService {
             };
         };
 
-        let page = await fetchPage();
-        let places = page.rows;
-
-        let seededFromGoogleCount = 0;
-        const shouldAutoSeedFromGoogle =
-            places.length < 5 &&
-            offset === 0 &&
-            !isTravelerRoutesOnly &&
-            !keyword &&
-            !query.vibe &&
-            travelerTokens.length === 0 &&
-            (originalCaseRequestedCities.length > 0 ||
-                multiCountryFilter.codes.length > 0) &&
-            typeof this.placeAutoSeedService?.seedTopRatedPlacesForLocations ===
-                'function';
-
-        if (shouldAutoSeedFromGoogle) {
-            try {
-                const seedResult =
-                    await this.placeAutoSeedService?.seedTopRatedPlacesForLocations(
-                        {
-                            cities: originalCaseRequestedCities,
-                            countryCodes: multiCountryFilter.codes,
-                            lang,
-                            targetCount: 50,
-                            minRating: 4.0,
-                            maxPhotosPerPlace: 1,
-                        },
-                    );
-                seededFromGoogleCount = seedResult?.seededCount ?? 0;
-                if (seededFromGoogleCount > 0) {
-                    page = await fetchPage();
-                    places = page.rows;
-                }
-            } catch (error) {
-                const message =
-                    error instanceof Error ? error.message : String(error);
-                this.logger.warn(
-                    `Google Places auto-seed failed for cities=[${originalCaseRequestedCities.join(',')}] countries=[${multiCountryFilter.codes.join(',')}]: ${message}`,
-                );
-            }
-        }
+        const page = await fetchPage();
+        const places = page.rows;
 
         type PlaceRouteAuthorRow = {
             place_id: string;
@@ -604,10 +513,6 @@ export class RouteDiscoveryDeckService {
             items: enrichedPlaces,
             count: enrichedPlaces.length,
             excluded_evaluated_places_count: evaluatedPlaceIds.size,
-            can_fetch_from_google:
-                this.configService?.get<boolean>('googlePlaces.enabled') ===
-                    true && enrichedPlaces.length < 5,
-            seeded_from_google_count: seededFromGoogleCount,
             offset,
             has_more: page.more,
             next_offset: page.more ? offset + places.length : null,
@@ -638,11 +543,9 @@ export class RouteDiscoveryDeckService {
             name: localizedName,
             country_name: countryName,
             estimated_duration_minutes: place.estimated_duration_minutes ?? 90,
-            deck_categories:
-                Array.isArray(place.deck_categories) &&
-                place.deck_categories.length > 0
-                    ? place.deck_categories
-                    : resolvePlaceDeckCategories(place.google_types),
+            deck_categories: Array.isArray(place.deck_categories)
+                ? place.deck_categories
+                : [],
             supported_modes: [
                 'ORIGINAL_ROUTE',
                 ...(author ? ['TRAVELER_ROUTES'] : []),
@@ -652,160 +555,6 @@ export class RouteDiscoveryDeckService {
                 : null,
             traveler_author_id: author?.author_id ?? null,
             traveler_author_username: author?.author_username ?? null,
-        };
-    }
-
-    /**
-     * Keşif Destesi "Elle Mekan Arama": DB'de bulunamayan mekanı, kullanıcı "Ara" butonuna
-     * bastığında destede seçili konumlarda Google Places Text Search ile arar.
-     * Şehir seçiliyse her şehir için, değilse her ülke için ayrı bir Google çağrısı
-     * yapılır; o ülke (ve şehir) dışındaki sonuçlar elenir, bulunan mekanlar DB'ye
-     * upsert edilip deste kart formatında döner.
-     */
-    async searchGooglePlacesForDeck(dto: DiscoveryDeckGoogleSearchDto) {
-        if (!this.placeGoogleSyncService) {
-            throw new ServiceUnavailableException(
-                'Google Haritalar araması şu anda kullanılamıyor.',
-            );
-        }
-
-        const keyword = dto.q.trim();
-        const lang = (dto.lang ?? 'tr').trim().toLowerCase() || 'tr';
-        const isEnglish = lang.startsWith('en');
-
-        const countryCodes = Array.from(
-            new Set(dto.country_codes.map((c) => c.trim().toUpperCase())),
-        );
-        const resolveCountryLabel = (countryCode: string) => {
-            const meta = resolveCountryMetadata(countryCode);
-            return (
-                (isEnglish ? meta?.name_en : meta?.name_tr) ??
-                meta?.name_tr ??
-                countryCode
-            );
-        };
-
-        // Şehir seçiliyse deste gibi yalnızca o şehirlerde aranır: şehir başına
-        // bir Google çağrısı, sonuçlar destedeki `LOWER(place.city) IN (...)`
-        // kuralıyla elenir. Şehir yoksa ülke başına bir çağrı yapılır.
-        const seenCityKeys = new Set<string>();
-        const selectedCities = (dto.cities ?? [])
-            .map((city) => ({
-                countryCode: city.country_code.trim().toUpperCase(),
-                name: city.name.trim(),
-            }))
-            .filter((city) => {
-                if (!city.name) return false;
-                const key = `${city.countryCode}:${city.name.toLocaleLowerCase('tr-TR')}`;
-                if (seenCityKeys.has(key)) return false;
-                seenCityKeys.add(key);
-                return true;
-            });
-
-        const searchedTargets: Array<{
-            countryCode: string;
-            label: string;
-            textQuery: string;
-            cityMatchers: Set<string> | null;
-        }> =
-            selectedCities.length > 0
-                ? selectedCities.map((city) => ({
-                      countryCode: city.countryCode,
-                      label: city.name,
-                      textQuery: `${keyword} ${city.name} ${resolveCountryLabel(city.countryCode)}`,
-                      cityMatchers: new Set(
-                          expandCityFilterVariants(city.name).flatMap(
-                              (variant) => [
-                                  variant.toLowerCase(),
-                                  variant.toLocaleLowerCase('tr-TR'),
-                              ],
-                          ),
-                      ),
-                  }))
-                : countryCodes.map((countryCode) => {
-                      const countryName = resolveCountryLabel(countryCode);
-                      return {
-                          countryCode,
-                          label: countryName,
-                          textQuery: `${keyword} ${countryName}`,
-                          cityMatchers: null,
-                      };
-                  });
-
-        const placesById = new Map<string, Place>();
-        let lastError: unknown = null;
-        let succeededTargetCount = 0;
-
-        for (const target of searchedTargets) {
-            try {
-                const found =
-                    await this.placeGoogleSyncService.fetchAndUpsertFromGoogle(
-                        {
-                            query: target.textQuery,
-                            lang,
-                            search_mode: 'GLOBAL',
-                        },
-                        {
-                            regionCode: target.countryCode,
-                            allowedCountryCodes: [target.countryCode],
-                            aliasQuery: keyword,
-                        },
-                    );
-                succeededTargetCount += 1;
-                for (const place of found) {
-                    if (target.cityMatchers) {
-                        const city = (place.city ?? '').trim();
-                        if (
-                            !target.cityMatchers.has(city.toLowerCase()) &&
-                            !target.cityMatchers.has(
-                                city.toLocaleLowerCase('tr-TR'),
-                            )
-                        ) {
-                            continue;
-                        }
-                    }
-                    if (!placesById.has(place.id)) {
-                        placesById.set(place.id, place);
-                    }
-                }
-            } catch (error) {
-                lastError = error;
-                this.logger.warn(
-                    `Discovery deck Google search failed for "${target.textQuery}": ${
-                        error instanceof Error ? error.message : String(error)
-                    }`,
-                );
-            }
-        }
-
-        if (succeededTargetCount === 0 && lastError) {
-            throw lastError instanceof Error
-                ? lastError
-                : new ServiceUnavailableException(
-                      'Google Haritalar servisinden veri alınamadı. Lütfen daha sonra tekrar deneyin.',
-                  );
-        }
-
-        // Deste kuralı: konaklama mekanları hiçbir koşulda desteye girmez.
-        const items = Array.from(placesById.values())
-            .filter((place) => {
-                const category = (place.ui_category ?? '').toUpperCase();
-                return (
-                    category !== String(UiCategory.ACCOMMODATION) &&
-                    category !== 'STAY' &&
-                    place.status === PlaceStatus.ACTIVE
-                );
-            })
-            .map((place) => this.toDeckPlaceItem(place, lang, null));
-
-        return {
-            mode: 'PLACES',
-            items,
-            count: items.length,
-            searched_countries: searchedTargets.map((t) => ({
-                country_code: t.countryCode,
-                label: t.label,
-            })),
         };
     }
 

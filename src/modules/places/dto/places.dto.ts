@@ -10,7 +10,6 @@ import {
     Max,
     MaxLength,
     Min,
-    MinLength,
 } from 'class-validator';
 
 export class SearchPlacesQueryDto {
@@ -94,10 +93,6 @@ export class SearchPlacesQueryDto {
 
     @IsOptional()
     @IsString()
-    google_type?: string;
-
-    @IsOptional()
-    @IsString()
     vibe?: string;
 
     @IsOptional()
@@ -126,52 +121,6 @@ export class NearbyPlacesQueryDto {
     @Min(1)
     @Max(50)
     limit?: number = 15;
-}
-
-export class FetchGooglePlacesDto {
-    /**
-     * Google Places API araması için en az 3 karakterli arama metni zorunludur
-     * (Tek harfli "A" gibi aramaların binlerce alakasız mekan döndürmesini ve maliyeti önler).
-     */
-    @IsString()
-    @MinLength(3, {
-        message:
-            'Google Haritalar araması için lütfen en az 3 karakterli bir mekan adı girin.',
-    })
-    query!: string;
-
-    @IsOptional()
-    @IsIn(['NEARBY', 'GLOBAL'])
-    search_mode?: 'NEARBY' | 'GLOBAL' = 'GLOBAL';
-
-    @IsOptional()
-    @IsString()
-    lang?: string = 'tr';
-
-    @IsOptional()
-    @Type(() => Number)
-    @IsNumber()
-    @Min(-90)
-    @Max(90)
-    lat?: number;
-
-    @IsOptional()
-    @Type(() => Number)
-    @IsNumber()
-    @Min(-180)
-    @Max(180)
-    lng?: number;
-
-    @IsOptional()
-    @Type(() => Number)
-    @IsNumber()
-    @Min(100)
-    @Max(50000)
-    radius?: number = 5000;
-
-    @IsOptional()
-    @IsString()
-    google_type?: string;
 }
 
 export class AddPlaceVibesDto {

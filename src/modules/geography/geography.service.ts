@@ -571,7 +571,7 @@ export class GeographyService implements OnModuleInit {
     }
 
     /**
-     * Google Places veya mekan kaydı sırasında gelen ülke, il/şehir ve ilçe bilgisini
+     * Mekan kaydı (OSM aktarımı vb.) sırasında gelen ülke, il/şehir ve ilçe bilgisini
      * otomatik olarak `geo_countries`, `geo_cities` ve `geo_districts` tablolarına kaydeder/zenginleştirir.
      * Hata durumunda mekan kaydını bloklamaz.
      */

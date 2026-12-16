@@ -8,6 +8,7 @@ import { OSM_IMPORT_QUEUE } from './osm-import.constants';
 import { OsmImportProcessor } from './osm-import.processor';
 import { OsmImportScheduler } from './osm-import.scheduler';
 import { OsmImportService } from './osm-import.service';
+import { WikidataSitelinksService } from './wikidata-sitelinks.service';
 
 /**
  * OpenStreetMap mekan aktarımı (Geofabrik → osmium → places). HTTP uç noktası
@@ -20,6 +21,7 @@ import { OsmImportService } from './osm-import.service';
     ],
     providers: [
         OsmImportService,
+        WikidataSitelinksService,
         OsmCommonsPhotoService,
         OsmImportProcessor,
         OsmImportScheduler,

@@ -355,18 +355,10 @@ export class PlaceAiOverviewService {
             normalizeUiCategory(place.ui_category) ?? UiCategory.DESTINATION;
         const categoryLabel = this.enrichmentMapper.resolveCategoryLabel(place);
 
-        const lowerTypes = new Set(
-            (Array.isArray(place.google_types) ? place.google_types : [])
-                .filter((t): t is string => typeof t === 'string')
-                .map((t) => t.trim().toLowerCase()),
-        );
         const isNatureOrPark =
-            lowerTypes.has('park') ||
-            lowerTypes.has('national_park') ||
-            lowerTypes.has('natural_feature') ||
-            lowerTypes.has('botanical_garden') ||
-            lowerTypes.has('beach') ||
-            lowerTypes.has('hiking_area');
+            Array.isArray(place.deck_categories) &&
+            (place.deck_categories.includes('PARK_NATURE') ||
+                place.deck_categories.includes('SCENIC'));
 
         let suggestedBullets: string;
         if (normalizedCategory === UiCategory.FOOD) {

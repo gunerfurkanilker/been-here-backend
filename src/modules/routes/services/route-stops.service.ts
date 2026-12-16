@@ -364,7 +364,6 @@ export class RouteStopsService {
         // Mekan kontrolü ve kapalı/çalışma günü uyarılarının alınması
         const placeWithWarnings = await this.placesService.findById(
             dto.place_id,
-            false,
         );
 
         const stop = this.stopRepo.create({

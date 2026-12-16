@@ -24,6 +24,7 @@ import {
     resolveUtcOffsetMinutes,
 } from './osm-opening-hours.parser';
 import { OsmCommonsPhotoService } from './osm-commons-photo.service';
+import { WikidataSitelinksService } from './wikidata-sitelinks.service';
 
 /** Bir aktarım koşusunun özeti (log ve CLI çıktısı için). */
 export interface OsmImportResult {
@@ -35,8 +36,13 @@ export interface OsmImportResult {
     features_read: number;
     places_upserted: number;
     places_skipped: number;
+    /** Wikidata'lı ama sitelink eşiğini geçemeyenler (places_skipped içinde) */
+    places_below_sitelinks: number;
+    /** Görülmeyen ve hiçbir rota/listede geçmeyen, silinen OSM mekanları */
+    places_deleted: number;
+    /** Görülmeyen ama rota/listede geçtiği için kapalıya çekilenler */
     places_deactivated: number;
-    deactivation_skipped: boolean;
+    cleanup_skipped: boolean;
     photos_added: number;
 }
 
@@ -53,7 +59,11 @@ interface OsmPlaceRow {
     name: string;
     name_translations: Record<string, string>;
     tags: Record<string, string>;
-    wikidata_id: string | null;
+    wikidata_id: string;
+    /** Türün sitelink eşiği; satır yazılmadan önce Wikidata sayısıyla karşılaştırılır. */
+    min_sitelinks: number;
+    /** Wikidata'dan çekilen sitelink sayısı (popülerlik). */
+    sitelinks?: number;
     deck_categories: string[];
     ui_category: string;
     category_label: string;
@@ -66,8 +76,8 @@ interface OsmPlaceRow {
 const RECORD_SEPARATOR = String.fromCharCode(0x1e);
 const UPSERT_BATCH_SIZE = 500;
 const BOUNDARY_BATCH_SIZE = 20;
-/** Bu oranın altında mekan gelirse (bozuk dosya vb.) pasife çekme atlanır. */
-const MIN_SEEN_RATIO_FOR_DEACTIVATION = 0.5;
+/** Dosyadaki eleman sayısı aktif mekanların bu oranından azsa (bozuk dosya) temizlik atlanır. */
+const MIN_SEEN_RATIO_FOR_CLEANUP = 0.5;
 
 /**
  * OpenStreetMap mekan aktarımı:
@@ -75,9 +85,9 @@ const MIN_SEEN_RATIO_FOR_DEACTIVATION = 0.5;
  * 2. `osmium tags-filter` ile yalnızca seçili mekan türlerini ve idari sınırları süz.
  * 3. `osmium export` ile GeoJSONSeq'e çevir.
  * 4. İdari sınırları `osm_admin_boundaries` tablosuna yükle (ülke bazında yenile).
- * 5. Mekanları `places` tablosuna `osm_type + osm_id` anahtarıyla upsert et;
+ * 5. Wikidata'lı mekanların sitelink sayısını çek, tür eşiğini geçenleri `places` tablosuna `osm_type + osm_id` anahtarıyla upsert et;
  *    il/ilçe PostGIS ile sınırlardan, ad kendi coğrafya tablolarımızdan eşlenir.
- * 6. Bu koşuda görülmeyen OSM mekanlarını pasife çek (CLOSED_PERMANENTLY).
+ * 6. Bu koşuda görülmeyen OSM mekanlarını sil; rota/listede geçenleri kapalıya çek.
  * 7. Wikidata/Commons'tan landmark fotoğrafları çek.
  */
 @Injectable()
@@ -87,6 +97,7 @@ export class OsmImportService {
     constructor(
         private readonly dataSource: DataSource,
         private readonly configService: ConfigService,
+        private readonly sitelinksService: WikidataSitelinksService,
         @Optional()
         private readonly commonsPhotoService?: OsmCommonsPhotoService,
     ) {}
@@ -176,19 +187,19 @@ export class OsmImportService {
                 );
             }
 
-            const { featuresRead, upserted, skipped } = await this.loadPlaces(
-                country,
-                poiSeq,
-                startedAt,
-                hasCountryBoundary,
-            );
-
-            const { deactivated, skippedDeactivation } =
-                await this.deactivateMissingPlaces(
+            const { featuresRead, upserted, skipped, belowThreshold } =
+                await this.loadPlaces(
                     country,
+                    poiSeq,
                     startedAt,
-                    upserted,
+                    hasCountryBoundary,
                 );
+
+            const cleanup = await this.retireMissingPlaces(
+                country,
+                startedAt,
+                featuresRead,
+            );
 
             let photosAdded = 0;
             if (
@@ -217,8 +228,10 @@ export class OsmImportService {
                 features_read: featuresRead,
                 places_upserted: upserted,
                 places_skipped: skipped,
-                places_deactivated: deactivated,
-                deactivation_skipped: skippedDeactivation,
+                places_below_sitelinks: belowThreshold,
+                places_deleted: cleanup.deleted,
+                places_deactivated: cleanup.deactivated,
+                cleanup_skipped: cleanup.skipped,
                 photos_added: photosAdded,
             };
             this.logger.log(
@@ -453,7 +466,6 @@ export class OsmImportService {
             nameTranslations[country.defaultLanguage] = tags.name.trim();
         }
 
-        const wikidata = tags.wikidata?.trim();
         const rawHours = tags.opening_hours?.trim();
         let openingHours: Record<string, unknown> | null = null;
         if (rawHours) {
@@ -475,7 +487,8 @@ export class OsmImportService {
             name: name.slice(0, 255),
             name_translations: nameTranslations,
             tags,
-            wikidata_id: wikidata && /^Q\d+$/.test(wikidata) ? wikidata : null,
+            wikidata_id: classification.wikidata_id,
+            min_sitelinks: classification.min_sitelinks,
             deck_categories: classification.deck_categories,
             ui_category: classification.ui_category,
             category_label: classification.category_label.slice(0, 80),
@@ -490,17 +503,37 @@ export class OsmImportService {
         file: string,
         seenAt: Date,
         requireInCountry: boolean,
-    ): Promise<{ featuresRead: number; upserted: number; skipped: number }> {
+    ): Promise<{
+        featuresRead: number;
+        upserted: number;
+        skipped: number;
+        belowThreshold: number;
+    }> {
         const utcOffset = resolveUtcOffsetMinutes(country.timeZone, seenAt);
         let featuresRead = 0;
         let upserted = 0;
         let skipped = 0;
+        let belowThreshold = 0;
         let batch = new Map<string, OsmPlaceRow>();
 
         const flush = async () => {
             if (batch.size === 0) return;
-            const rows = Array.from(batch.values());
+            const candidates = Array.from(batch.values());
             batch = new Map();
+            // Popülerlik süzgeci: Wikidata sitelink sayısı türün eşiğini geçmeli.
+            const counts = await this.sitelinksService.fetchSitelinkCounts(
+                candidates.map((row) => row.wikidata_id),
+            );
+            const rows: OsmPlaceRow[] = [];
+            for (const row of candidates) {
+                const sitelinks = counts.get(row.wikidata_id) ?? 0;
+                if (sitelinks < row.min_sitelinks) {
+                    belowThreshold++;
+                    continue;
+                }
+                rows.push({ ...row, sitelinks });
+            }
+            if (rows.length === 0) return;
             const inserted = await this.upsertPlaces(
                 country,
                 rows,
@@ -524,7 +557,12 @@ export class OsmImportService {
             if (batch.size >= UPSERT_BATCH_SIZE) await flush();
         }
         await flush();
-        return { featuresRead, upserted, skipped };
+        return {
+            featuresRead,
+            upserted,
+            skipped: skipped + belowThreshold,
+            belowThreshold,
+        };
     }
 
     private isClosedWayLine(feature: GeoJsonFeature): boolean {
@@ -556,6 +594,7 @@ export class OsmImportService {
                     e->'name_translations' AS name_translations,
                     e->'tags' AS tags,
                     NULLIF(e->>'wikidata_id', '') AS wikidata_id,
+                    COALESCE((e->>'sitelinks')::int, 0) AS sitelinks,
                     e->'deck_categories' AS deck_categories,
                     e->>'ui_category' AS ui_category,
                     e->>'category_label' AS category_label,
@@ -595,15 +634,15 @@ export class OsmImportService {
             )
             INSERT INTO places (
                 source, osm_type, osm_id, default_name, name_translations, location,
-                country_code, city, district, osm_tags, wikidata_id, deck_categories,
+                country_code, city, district, osm_tags, wikidata_id, wikidata_sitelinks, deck_categories,
                 ui_category, category_label, estimated_duration_minutes, opening_hours,
-                osm_last_seen_at, status, last_synced_at
+                osm_last_seen_at, status
             )
             SELECT
                 'osm', n.osm_type, n.osm_id, n.name, n.name_translations, n.pt::geography,
-                $2, n.city, n.district, n.tags, n.wikidata_id, n.deck_categories,
+                $2, n.city, n.district, n.tags, n.wikidata_id, n.sitelinks, n.deck_categories,
                 n.ui_category, n.category_label, n.duration, n.opening_hours,
-                $6::timestamptz, 'ACTIVE', $6::timestamptz
+                $6::timestamptz, 'ACTIVE'
             FROM named n
             ON CONFLICT (osm_type, osm_id) DO UPDATE SET
                 default_name = EXCLUDED.default_name,
@@ -619,6 +658,7 @@ export class OsmImportService {
                       OR places.osm_tags->>'image' IS DISTINCT FROM EXCLUDED.osm_tags->>'image'
                     THEN NULL ELSE places.photos_checked_at END,
                 wikidata_id = EXCLUDED.wikidata_id,
+                wikidata_sitelinks = EXCLUDED.wikidata_sitelinks,
                 deck_categories = EXCLUDED.deck_categories,
                 ui_category = EXCLUDED.ui_category,
                 category_label = EXCLUDED.category_label,
@@ -626,7 +666,6 @@ export class OsmImportService {
                 opening_hours = EXCLUDED.opening_hours,
                 osm_last_seen_at = EXCLUDED.osm_last_seen_at,
                 status = 'ACTIVE',
-                last_synced_at = EXCLUDED.last_synced_at,
                 updated_at = now()
             WHERE places.source = 'osm'
             RETURNING 1`,
@@ -643,40 +682,62 @@ export class OsmImportService {
     }
 
     /**
-     * Bu koşuda görülmeyen (OSM'den silinmiş ya da artık kategorimize uymayan)
-     * OSM mekanlarını kalıcı kapalıya çeker. Rota ve listelerdeki bağlar korunur.
-     * Gelen mekan sayısı aktif sayının yarısından azsa (bozuk/eksik dosya)
-     * toplu pasife çekme yapılmaz.
+     * Bu koşuda görülmeyen (OSM'den silinmiş ya da artık küratörlük
+     * kurallarına uymayan) OSM mekanlarını temizler:
+     * - Hiçbir rota durağında, konaklamada veya listede geçmiyorsa silinir
+     *   (aksi halde aramada "kapalı" olarak kalabalık yapardı).
+     * - Bir kullanıcı içeriğinde geçiyorsa bağ kopmasın diye silinmez,
+     *   kalıcı kapalıya (`CLOSED_PERMANENTLY`) çekilir.
+     * osmium'dan gelen ham eleman sayısı aktif mekan sayısının yarısından
+     * azsa (bozuk/eksik dosya) temizlik yapılmaz.
      */
-    private async deactivateMissingPlaces(
+    private async retireMissingPlaces(
         country: OsmImportCountry,
         seenAt: Date,
-        upserted: number,
-    ): Promise<{ deactivated: number; skippedDeactivation: boolean }> {
+        featuresRead: number,
+    ): Promise<{ deleted: number; deactivated: number; skipped: boolean }> {
         const counts: Array<{ active: string }> = await this.dataSource.query(
             `SELECT COUNT(*)::text AS active FROM places WHERE source = 'osm' AND country_code = $1 AND status = 'ACTIVE'`,
             [country.code],
         );
         const active = Number(counts[0]?.active ?? 0);
-        if (active > 0 && upserted < active * MIN_SEEN_RATIO_FOR_DEACTIVATION) {
+        if (active > 0 && featuresRead < active * MIN_SEEN_RATIO_FOR_CLEANUP) {
             this.logger.warn(
-                `${country.code}: yalnızca ${upserted}/${active} mekan görüldü; pasife çekme atlandı.`,
+                `${country.code}: dosyada yalnızca ${featuresRead} eleman var (aktif ${active}); temizlik atlandı.`,
             );
-            return { deactivated: 0, skippedDeactivation: true };
+            return { deleted: 0, deactivated: 0, skipped: true };
         }
-        const rows: unknown[] = await this.dataSource.query(
-            `UPDATE places SET status = 'CLOSED_PERMANENTLY', updated_at = now()
-             WHERE source = 'osm' AND country_code = $1 AND status = 'ACTIVE'
-               AND (osm_last_seen_at IS NULL OR osm_last_seen_at < $2::timestamptz)
-             RETURNING 1`,
-            [country.code, seenAt.toISOString()],
+        const unseen = `source = 'osm' AND country_code = $1
+               AND (osm_last_seen_at IS NULL OR osm_last_seen_at < $2::timestamptz)`;
+        const referenced = `(
+                EXISTS (SELECT 1 FROM route_stops rs WHERE rs.place_id = places.id)
+                OR EXISTS (SELECT 1 FROM route_stays st WHERE st.place_id = places.id)
+                OR EXISTS (SELECT 1 FROM place_list_items li WHERE li.place_id = places.id)
+            )`;
+        const params = [country.code, seenAt.toISOString()];
+        const deletedRows: unknown[] = await this.dataSource.query(
+            `DELETE FROM places WHERE ${unseen} AND NOT ${referenced} RETURNING 1`,
+            params,
         );
-        const deactivated = Array.isArray(rows)
-            ? Array.isArray(rows[0])
-                ? (rows[0] as unknown[]).length
-                : rows.length
-            : 0;
-        return { deactivated, skippedDeactivation: false };
+        const deactivatedRows: unknown[] = await this.dataSource.query(
+            `UPDATE places SET status = 'CLOSED_PERMANENTLY', updated_at = now()
+             WHERE ${unseen} AND status = 'ACTIVE' AND ${referenced}
+             RETURNING 1`,
+            params,
+        );
+        return {
+            deleted: this.affectedCount(deletedRows),
+            deactivated: this.affectedCount(deactivatedRows),
+            skipped: false,
+        };
+    }
+
+    /** TypeORM UPDATE/DELETE ... RETURNING sonucu `[rows, count]` olabilir. */
+    private affectedCount(rows: unknown[]): number {
+        if (!Array.isArray(rows)) return 0;
+        return Array.isArray(rows[0])
+            ? (rows[0] as unknown[]).length
+            : rows.length;
     }
 
     private userAgent(): string {

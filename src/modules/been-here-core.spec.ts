@@ -5,7 +5,6 @@ import {
     PlaceStatus,
     RouteStatus,
     SubscriptionTier,
-    UiCategory,
     VerificationType,
 } from '../common/enums';
 import { GamificationService } from './gamification/gamification.service';
@@ -29,46 +28,14 @@ describe('Been Here Core Business Rules (TRD & Manifesto)', () => {
             enrichmentMapper = new PlaceEnrichmentMapper();
         });
 
-        it('maps Google food, lodging, and destination types to 3 UI categories', () => {
-            expect(
-                enrichmentMapper.mapGoogleTypesToUiCategory(['bakery', 'cafe']),
-            ).toBe(UiCategory.FOOD);
-            expect(
-                enrichmentMapper.mapGoogleTypesToUiCategory([
-                    'campground',
-                    'lodging',
-                ]),
-            ).toBe(UiCategory.ACCOMMODATION);
-            expect(
-                enrichmentMapper.mapGoogleTypesToUiCategory([
-                    'museum',
-                    'point_of_interest',
-                ]),
-            ).toBe(UiCategory.DESTINATION);
-        });
-
-        it('maps Google businessStatus to Soft-Delete PlaceStatus', () => {
-            expect(
-                enrichmentMapper.mapBusinessStatusToPlaceStatus(
-                    'CLOSED_PERMANENTLY',
-                ),
-            ).toBe(PlaceStatus.CLOSED_PERMANENTLY);
-            expect(
-                enrichmentMapper.mapBusinessStatusToPlaceStatus(
-                    'CLOSED_TEMPORARILY',
-                ),
-            ).toBe(PlaceStatus.CLOSED_TEMPORARILY);
-            expect(
-                enrichmentMapper.mapBusinessStatusToPlaceStatus('OPERATIONAL'),
-            ).toBe(PlaceStatus.ACTIVE);
-        });
-
-        it('parses closed days from weekdayDescriptions and builds warnings for closed status & closed days', () => {
-            const parsed = enrichmentMapper.parseOpeningHours([
-                'Pazartesi: Kapalı',
-                'Salı: 08:30–17:30',
-            ]);
-            expect(parsed?.closed_days).toEqual(['Pazartesi']);
+        it('builds warnings for closed status & closed days', () => {
+            const parsed = {
+                weekday_descriptions: [
+                    'Pazartesi: Kapalı',
+                    'Salı: 08:30–17:30',
+                ],
+                closed_days: ['Pazartesi'],
+            };
 
             const warnings = enrichmentMapper.buildPlaceWarnings({
                 default_name: 'İzmir Arkeoloji Müzesi',
