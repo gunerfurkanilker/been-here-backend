@@ -152,7 +152,9 @@ export class PlacesService {
                     word_similarity(normalize_search_text(:rawQ), normalize_search_text(COALESCE(place.name_translations ->> :lang, '')))
                 )`,
                 'DESC',
-            ).addOrderBy('place.verified_hype_score', 'DESC');
+            )
+                .addOrderBy('place.verified_hype_score', 'DESC')
+                .addOrderBy('place.wikidata_sitelinks', 'DESC');
         } else if (
             searchMode === 'NEARBY' &&
             query.lat !== undefined &&
@@ -161,9 +163,15 @@ export class PlacesService {
             qb.addOrderBy(
                 'ST_Distance(place.location, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography)',
                 'ASC',
-            ).addOrderBy('place.verified_hype_score', 'DESC');
+            )
+                .addOrderBy('place.verified_hype_score', 'DESC')
+                .addOrderBy('place.wikidata_sitelinks', 'DESC');
         } else {
-            qb.addOrderBy('place.verified_hype_score', 'DESC');
+            // Önce gezgin doğrulamaları, sonra Wikidata popülerliği (sitelinks)
+            qb.addOrderBy('place.verified_hype_score', 'DESC').addOrderBy(
+                'place.wikidata_sitelinks',
+                'DESC',
+            );
         }
 
         let places: Place[];
@@ -429,7 +437,9 @@ export class PlacesService {
             );
 
         this.applyHasPhotoFilter(qb);
-        qb.orderBy('place.verified_hype_score', 'DESC').limit(limit);
+        qb.orderBy('place.verified_hype_score', 'DESC')
+            .addOrderBy('place.wikidata_sitelinks', 'DESC')
+            .limit(limit);
 
         const nearbyRaw = await qb.getMany();
         const nearby = nearbyRaw.filter((p) => {

@@ -461,6 +461,8 @@ export class RouteDiscoveryDeckService {
             qb.orderBy('RANDOM()');
         } else {
             qb.orderBy('place.verified_hype_score', 'DESC');
+            // Gezgin doğrulaması yoksa Wikidata popülerliği (sitelinks) öne çıkarır.
+            qb.addOrderBy('place.wikidata_sitelinks', 'DESC');
             qb.addOrderBy('place.id', 'ASC');
         }
         const fetchPage = async () => {

@@ -8,7 +8,8 @@ import {
     parseCommonsImageInfo,
 } from './osm-commons-photo.service';
 import { resolveOsmImportCountry } from './osm-import.countries';
-import { geoJsonAreaM2, OsmImportService } from './osm-import.service';
+import { OsmImportService } from './osm-import.service';
+import { WikidataSitelinksService } from './wikidata-sitelinks.service';
 import {
     parseOsmOpeningHours,
     resolveUtcOffsetMinutes,
@@ -82,6 +83,7 @@ describe('OsmImportService.buildPlaceRow', () => {
     const service = new OsmImportService(
         {} as DataSource,
         { get: () => undefined } as unknown as ConfigService,
+        {} as WikidataSitelinksService,
     );
     const tr = resolveOsmImportCountry('tr')!;
 
@@ -131,7 +133,7 @@ describe('OsmImportService.buildPlaceRow', () => {
                     '@id': 5,
                     tourism: 'museum',
                     name: 'Müze',
-                    wikidata: 'not-a-qid',
+                    wikidata: 'Q5',
                     opening_hours: 'Apr-Oct Tu-Su 09:00-19:00',
                 },
             },
@@ -141,7 +143,8 @@ describe('OsmImportService.buildPlaceRow', () => {
         expect(row?.opening_hours).toEqual({
             osm: 'Apr-Oct Tu-Su 09:00-19:00',
         });
-        expect(row?.wikidata_id).toBeNull();
+        expect(row?.wikidata_id).toBe('Q5');
+        expect(row?.min_sitelinks).toBe(1);
     });
 
     it('rejects out-of-scope or nameless features', () => {
@@ -177,24 +180,64 @@ describe('OsmImportService.buildPlaceRow', () => {
     });
 });
 
-describe('geoJsonAreaM2', () => {
-    it('computes polygon area in square meters', () => {
-        // ~0.01° x 0.01° kare, 38. enlemde yaklaşık 1,1 km x 0,88 km
-        const area = geoJsonAreaM2({
-            type: 'Polygon',
-            coordinates: [
-                [
-                    [27, 38],
-                    [27.01, 38],
-                    [27.01, 38.01],
-                    [27, 38.01],
-                    [27, 38],
-                ],
-            ],
-        });
-        expect(area).toBeGreaterThan(900_000);
-        expect(area).toBeLessThan(1_050_000);
-        expect(geoJsonAreaM2({ type: 'Point', coordinates: [27, 38] })).toBe(0);
+describe('WikidataSitelinksService', () => {
+    it('counts sitelinks per item, following redirects and missing items', async () => {
+        const fetchMock = jest.fn(() =>
+            Promise.resolve({
+                ok: true,
+                json: () =>
+                    Promise.resolve({
+                        entities: {
+                            Q1: {
+                                id: 'Q1',
+                                sitelinks: { trwiki: {}, enwiki: {} },
+                            },
+                            Q3: {
+                                id: 'Q3',
+                                redirects: { from: 'Q2', to: 'Q3' },
+                                sitelinks: { dewiki: {} },
+                            },
+                            Q9: { id: 'Q9', missing: '' },
+                        },
+                    }),
+            }),
+        );
+        const originalFetch = global.fetch;
+        global.fetch = fetchMock as unknown as typeof fetch;
+        try {
+            const service = new WikidataSitelinksService({
+                get: () => 'BeenHereTest/1.0',
+            } as unknown as ConfigService);
+            const counts = await service.fetchSitelinkCounts([
+                'Q1',
+                'Q2',
+                'Q9',
+                'Q1',
+            ]);
+            expect(counts.get('Q1')).toBe(2);
+            expect(counts.get('Q2')).toBe(1);
+            expect(counts.get('Q9')).toBe(0);
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+        } finally {
+            global.fetch = originalFetch;
+        }
+    });
+
+    it('throws when Wikidata rejects the request so the import aborts', async () => {
+        const originalFetch = global.fetch;
+        global.fetch = jest.fn(() =>
+            Promise.resolve({ ok: false, status: 403 }),
+        ) as unknown as typeof fetch;
+        try {
+            const service = new WikidataSitelinksService({
+                get: () => undefined,
+            } as unknown as ConfigService);
+            await expect(service.fetchSitelinkCounts(['Q1'])).rejects.toThrow(
+                /HTTP 403/,
+            );
+        } finally {
+            global.fetch = originalFetch;
+        }
     });
 });
 

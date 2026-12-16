@@ -88,6 +88,11 @@ export class Place {
     @Index()
     wikidata_id!: string | null;
 
+    // Wikidata öğesinin sitelink (Wikipedia/Wikimedia sayfası) sayısı: popülerlik ölçüsü
+    @Column({ type: 'int', default: 0 })
+    @Index()
+    wikidata_sitelinks!: number;
+
     // OSM etiketlerinden türetilen deste kategorileri (DeckCategory): ["MUSEUM_ART", "HISTORIC"]
     @Column({ type: 'jsonb', default: [] })
     @Index('IDX_PLACES_DECK_CATEGORIES', { synchronize: false })

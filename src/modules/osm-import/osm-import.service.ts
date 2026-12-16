@@ -24,6 +24,7 @@ import {
     resolveUtcOffsetMinutes,
 } from './osm-opening-hours.parser';
 import { OsmCommonsPhotoService } from './osm-commons-photo.service';
+import { WikidataSitelinksService } from './wikidata-sitelinks.service';
 
 /** Bir aktarım koşusunun özeti (log ve CLI çıktısı için). */
 export interface OsmImportResult {
@@ -35,6 +36,8 @@ export interface OsmImportResult {
     features_read: number;
     places_upserted: number;
     places_skipped: number;
+    /** Wikidata'lı ama sitelink eşiğini geçemeyenler (places_skipped içinde) */
+    places_below_sitelinks: number;
     /** Görülmeyen ve hiçbir rota/listede geçmeyen, silinen OSM mekanları */
     places_deleted: number;
     /** Görülmeyen ama rota/listede geçtiği için kapalıya çekilenler */
@@ -56,7 +59,11 @@ interface OsmPlaceRow {
     name: string;
     name_translations: Record<string, string>;
     tags: Record<string, string>;
-    wikidata_id: string | null;
+    wikidata_id: string;
+    /** Türün sitelink eşiği; satır yazılmadan önce Wikidata sayısıyla karşılaştırılır. */
+    min_sitelinks: number;
+    /** Wikidata'dan çekilen sitelink sayısı (popülerlik). */
+    sitelinks?: number;
     deck_categories: string[];
     ui_category: string;
     category_label: string;
@@ -72,57 +79,13 @@ const BOUNDARY_BATCH_SIZE = 20;
 /** Dosyadaki eleman sayısı aktif mekanların bu oranından azsa (bozuk dosya) temizlik atlanır. */
 const MIN_SEEN_RATIO_FOR_CLEANUP = 0.5;
 
-const EARTH_RADIUS_M = 6_378_137;
-
-function ringAreaM2(ring: unknown): number {
-    if (!Array.isArray(ring) || ring.length < 4) return 0;
-    const rad = Math.PI / 180;
-    let total = 0;
-    for (let i = 0; i < ring.length - 1; i++) {
-        const [lon1, lat1] = ring[i] as number[];
-        const [lon2, lat2] = ring[i + 1] as number[];
-        total +=
-            (lon2 - lon1) *
-            rad *
-            (2 + Math.sin(lat1 * rad) + Math.sin(lat2 * rad));
-    }
-    return Math.abs((total * EARTH_RADIUS_M * EARTH_RADIUS_M) / 2);
-}
-
-function polygonAreaM2(rings: unknown): number {
-    if (!Array.isArray(rings) || rings.length === 0) return 0;
-    const list = rings as unknown[];
-    let area = ringAreaM2(list[0]);
-    for (let i = 1; i < list.length; i++) area -= ringAreaM2(list[i]);
-    return Math.max(0, area);
-}
-
-/** GeoJSON Polygon/MultiPolygon yüzölçümü (m², küresel yaklaşık); diğerleri 0. */
-export function geoJsonAreaM2(
-    geometry: { type: string; coordinates: unknown } | null,
-): number {
-    if (!geometry) return 0;
-    if (geometry.type === 'Polygon') return polygonAreaM2(geometry.coordinates);
-    if (
-        geometry.type === 'MultiPolygon' &&
-        Array.isArray(geometry.coordinates)
-    ) {
-        let area = 0;
-        for (const polygon of geometry.coordinates as unknown[]) {
-            area += polygonAreaM2(polygon);
-        }
-        return area;
-    }
-    return 0;
-}
-
 /**
  * OpenStreetMap mekan aktarımı:
  * 1. Geofabrik ülke dosyasını indir (değişmediyse 304 ile atla).
  * 2. `osmium tags-filter` ile yalnızca seçili mekan türlerini ve idari sınırları süz.
  * 3. `osmium export` ile GeoJSONSeq'e çevir.
  * 4. İdari sınırları `osm_admin_boundaries` tablosuna yükle (ülke bazında yenile).
- * 5. Mekanları `places` tablosuna `osm_type + osm_id` anahtarıyla upsert et;
+ * 5. Wikidata'lı mekanların sitelink sayısını çek, tür eşiğini geçenleri `places` tablosuna `osm_type + osm_id` anahtarıyla upsert et;
  *    il/ilçe PostGIS ile sınırlardan, ad kendi coğrafya tablolarımızdan eşlenir.
  * 6. Bu koşuda görülmeyen OSM mekanlarını sil; rota/listede geçenleri kapalıya çek.
  * 7. Wikidata/Commons'tan landmark fotoğrafları çek.
@@ -134,6 +97,7 @@ export class OsmImportService {
     constructor(
         private readonly dataSource: DataSource,
         private readonly configService: ConfigService,
+        private readonly sitelinksService: WikidataSitelinksService,
         @Optional()
         private readonly commonsPhotoService?: OsmCommonsPhotoService,
     ) {}
@@ -223,12 +187,13 @@ export class OsmImportService {
                 );
             }
 
-            const { featuresRead, upserted, skipped } = await this.loadPlaces(
-                country,
-                poiSeq,
-                startedAt,
-                hasCountryBoundary,
-            );
+            const { featuresRead, upserted, skipped, belowThreshold } =
+                await this.loadPlaces(
+                    country,
+                    poiSeq,
+                    startedAt,
+                    hasCountryBoundary,
+                );
 
             const cleanup = await this.retireMissingPlaces(
                 country,
@@ -263,6 +228,7 @@ export class OsmImportService {
                 features_read: featuresRead,
                 places_upserted: upserted,
                 places_skipped: skipped,
+                places_below_sitelinks: belowThreshold,
                 places_deleted: cleanup.deleted,
                 places_deactivated: cleanup.deactivated,
                 cleanup_skipped: cleanup.skipped,
@@ -486,9 +452,7 @@ export class OsmImportService {
             return null;
         }
         const tags = this.toTags(props);
-        const classification = classifyOsmPlace(tags, {
-            areaM2: geoJsonAreaM2(feature.geometry),
-        });
+        const classification = classifyOsmPlace(tags);
         const name = resolveOsmName(tags);
         if (!classification || !name) return null;
 
@@ -502,7 +466,6 @@ export class OsmImportService {
             nameTranslations[country.defaultLanguage] = tags.name.trim();
         }
 
-        const wikidata = tags.wikidata?.trim();
         const rawHours = tags.opening_hours?.trim();
         let openingHours: Record<string, unknown> | null = null;
         if (rawHours) {
@@ -524,7 +487,8 @@ export class OsmImportService {
             name: name.slice(0, 255),
             name_translations: nameTranslations,
             tags,
-            wikidata_id: wikidata && /^Q\d+$/.test(wikidata) ? wikidata : null,
+            wikidata_id: classification.wikidata_id,
+            min_sitelinks: classification.min_sitelinks,
             deck_categories: classification.deck_categories,
             ui_category: classification.ui_category,
             category_label: classification.category_label.slice(0, 80),
@@ -539,17 +503,37 @@ export class OsmImportService {
         file: string,
         seenAt: Date,
         requireInCountry: boolean,
-    ): Promise<{ featuresRead: number; upserted: number; skipped: number }> {
+    ): Promise<{
+        featuresRead: number;
+        upserted: number;
+        skipped: number;
+        belowThreshold: number;
+    }> {
         const utcOffset = resolveUtcOffsetMinutes(country.timeZone, seenAt);
         let featuresRead = 0;
         let upserted = 0;
         let skipped = 0;
+        let belowThreshold = 0;
         let batch = new Map<string, OsmPlaceRow>();
 
         const flush = async () => {
             if (batch.size === 0) return;
-            const rows = Array.from(batch.values());
+            const candidates = Array.from(batch.values());
             batch = new Map();
+            // Popülerlik süzgeci: Wikidata sitelink sayısı türün eşiğini geçmeli.
+            const counts = await this.sitelinksService.fetchSitelinkCounts(
+                candidates.map((row) => row.wikidata_id),
+            );
+            const rows: OsmPlaceRow[] = [];
+            for (const row of candidates) {
+                const sitelinks = counts.get(row.wikidata_id) ?? 0;
+                if (sitelinks < row.min_sitelinks) {
+                    belowThreshold++;
+                    continue;
+                }
+                rows.push({ ...row, sitelinks });
+            }
+            if (rows.length === 0) return;
             const inserted = await this.upsertPlaces(
                 country,
                 rows,
@@ -573,7 +557,12 @@ export class OsmImportService {
             if (batch.size >= UPSERT_BATCH_SIZE) await flush();
         }
         await flush();
-        return { featuresRead, upserted, skipped };
+        return {
+            featuresRead,
+            upserted,
+            skipped: skipped + belowThreshold,
+            belowThreshold,
+        };
     }
 
     private isClosedWayLine(feature: GeoJsonFeature): boolean {
@@ -605,6 +594,7 @@ export class OsmImportService {
                     e->'name_translations' AS name_translations,
                     e->'tags' AS tags,
                     NULLIF(e->>'wikidata_id', '') AS wikidata_id,
+                    COALESCE((e->>'sitelinks')::int, 0) AS sitelinks,
                     e->'deck_categories' AS deck_categories,
                     e->>'ui_category' AS ui_category,
                     e->>'category_label' AS category_label,
@@ -644,13 +634,13 @@ export class OsmImportService {
             )
             INSERT INTO places (
                 source, osm_type, osm_id, default_name, name_translations, location,
-                country_code, city, district, osm_tags, wikidata_id, deck_categories,
+                country_code, city, district, osm_tags, wikidata_id, wikidata_sitelinks, deck_categories,
                 ui_category, category_label, estimated_duration_minutes, opening_hours,
                 osm_last_seen_at, status, last_synced_at
             )
             SELECT
                 'osm', n.osm_type, n.osm_id, n.name, n.name_translations, n.pt::geography,
-                $2, n.city, n.district, n.tags, n.wikidata_id, n.deck_categories,
+                $2, n.city, n.district, n.tags, n.wikidata_id, n.sitelinks, n.deck_categories,
                 n.ui_category, n.category_label, n.duration, n.opening_hours,
                 $6::timestamptz, 'ACTIVE', $6::timestamptz
             FROM named n
@@ -668,6 +658,7 @@ export class OsmImportService {
                       OR places.osm_tags->>'image' IS DISTINCT FROM EXCLUDED.osm_tags->>'image'
                     THEN NULL ELSE places.photos_checked_at END,
                 wikidata_id = EXCLUDED.wikidata_id,
+                wikidata_sitelinks = EXCLUDED.wikidata_sitelinks,
                 deck_categories = EXCLUDED.deck_categories,
                 ui_category = EXCLUDED.ui_category,
                 category_label = EXCLUDED.category_label,
