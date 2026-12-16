@@ -9,7 +9,6 @@ import { RouteDiscoveryDeckService } from './route-discovery-deck.service';
 function makePlace(overrides: Partial<Place>): Place {
     return {
         id: 'place-1',
-        google_place_id: 'g-1',
         default_name: 'Mekan',
         name_translations: {},
         country_code: 'AT',
@@ -49,8 +48,6 @@ function makeService(
         {} as never,
         {} as never,
         {} as never,
-        undefined,
-        undefined,
         undefined,
         undefined,
         listItemRepo as never,
@@ -130,13 +127,13 @@ describe('Discovery deck — flagged places', () => {
         expect(result.items.map((i) => i.id)).toEqual(['a']);
     });
 
-    it('tags deck items with their deck categories from Google types', async () => {
+    it('tags deck items with their stored deck categories', async () => {
         const { service } = makeService(
             [makeItem('cafe', 'l')],
             [
                 makePlace({
                     id: 'cafe',
-                    google_types: ['cafe', 'art_museum'],
+                    deck_categories: ['MUSEUM_ART', 'CAFE_PASTRY'],
                 }),
             ],
         );

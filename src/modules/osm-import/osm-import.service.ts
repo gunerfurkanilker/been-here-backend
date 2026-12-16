@@ -636,13 +636,13 @@ export class OsmImportService {
                 source, osm_type, osm_id, default_name, name_translations, location,
                 country_code, city, district, osm_tags, wikidata_id, wikidata_sitelinks, deck_categories,
                 ui_category, category_label, estimated_duration_minutes, opening_hours,
-                osm_last_seen_at, status, last_synced_at
+                osm_last_seen_at, status
             )
             SELECT
                 'osm', n.osm_type, n.osm_id, n.name, n.name_translations, n.pt::geography,
                 $2, n.city, n.district, n.tags, n.wikidata_id, n.sitelinks, n.deck_categories,
                 n.ui_category, n.category_label, n.duration, n.opening_hours,
-                $6::timestamptz, 'ACTIVE', $6::timestamptz
+                $6::timestamptz, 'ACTIVE'
             FROM named n
             ON CONFLICT (osm_type, osm_id) DO UPDATE SET
                 default_name = EXCLUDED.default_name,
@@ -666,7 +666,6 @@ export class OsmImportService {
                 opening_hours = EXCLUDED.opening_hours,
                 osm_last_seen_at = EXCLUDED.osm_last_seen_at,
                 status = 'ACTIVE',
-                last_synced_at = EXCLUDED.last_synced_at,
                 updated_at = now()
             WHERE places.source = 'osm'
             RETURNING 1`,

@@ -24,7 +24,6 @@ export interface PlaceMediaGalleryItem {
 
 /** Mekan verisinin kaynağı. */
 export enum PlaceSource {
-    GOOGLE = 'google',
     OSM = 'osm',
 }
 
@@ -61,14 +60,8 @@ export class Place {
     @PrimaryGeneratedColumn('uuid')
     id!: string;
 
-    // Evrensel tekillik kalkanı: Aynı mekan farklı dilde aransa bile asla mükerrer kaydedilmez.
-    // OSM kaynaklı mekanlarda boştur (Google ToS: yalnızca place_id saklanabilir).
-    @Column({ type: 'varchar', unique: true, nullable: true })
-    @Index()
-    google_place_id!: string | null;
-
-    // Verinin kaynağı: 'google' (askıdaki eski kayıtlar) | 'osm' (OpenStreetMap aktarımı)
-    @Column({ type: 'varchar', length: 16, default: PlaceSource.GOOGLE })
+    // Verinin kaynağı: 'osm' (OpenStreetMap aktarımı); ileride başka kaynaklar eklenebilir
+    @Column({ type: 'varchar', length: 16, default: PlaceSource.OSM })
     @Index()
     source!: PlaceSource;
 
@@ -135,10 +128,6 @@ export class Place {
     @Column({ type: 'varchar', nullable: true })
     district!: string | null; // Örn: 'Konak'
 
-    // Google'dan gelen esnek etiketler: ["restaurant", "bakery", "point_of_interest"]
-    @Column({ type: 'jsonb', default: [] })
-    google_types!: string[];
-
     // Sunum katmanı (UI) ana kategorisi: 'FOOD' | 'ACCOMMODATION' | 'DESTINATION' | 'ACTIVITY'
     @Column({ length: 30, default: 'DESTINATION' })
     @Index()
@@ -171,10 +160,6 @@ export class Place {
     // Fotoğraf ve çeken gezgin bilgisi
     @Column({ type: 'jsonb', default: [] })
     media_gallery!: PlaceMediaGalleryItem[];
-
-    // Google Places fallback ile eklenip eklenmediği
-    @Column({ type: 'boolean', default: false })
-    is_from_google_fallback!: boolean;
 
     // Topluluk tarafından verilen Vibe etiketleri ve oy sayıları: { "Gün Batımı": 42, "Sessiz": 15 }
     @Column({ type: 'jsonb', default: {} })
@@ -209,17 +194,9 @@ export class Place {
         osm?: string;
     } | null;
 
-    // Google Places API'den dönen ham veri
-    @Column({ type: 'jsonb', nullable: true })
-    raw_google_payload!: Record<string, unknown> | null;
-
     // Gemini AI Bakışı (dil bazlı kalıcı önbellek): { "tr": { summary, section_title, bullets, sources, model, generated_at } }
     @Column({ type: 'jsonb', default: {} })
     ai_overview_translations!: Record<string, PlaceAiOverviewEntry>;
-
-    // 30 Günlük Lazy Refresh kontrolü için son senkronizasyon tarihi
-    @Column({ type: 'timestamptz', default: () => 'CURRENT_TIMESTAMP' })
-    last_synced_at!: Date;
 
     @CreateDateColumn({ type: 'timestamptz' })
     created_at!: Date;

@@ -1,9 +1,4 @@
-import {
-    Injectable,
-    Logger,
-    NotFoundException,
-    Optional,
-} from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository, SelectQueryBuilder } from 'typeorm';
@@ -14,12 +9,6 @@ import {
     parseMultiCountryFilter,
     resolveRegionCountryMatchers,
 } from '../../common/constants/geography.constants';
-import {
-    APPROVED_CURATED_GOOGLE_TYPES_ARRAY,
-    EXCLUDED_NON_CURATED_GOOGLE_TYPES_ARRAY,
-    HARD_EXCLUDED_PRIMARY_GOOGLE_TYPES_ARRAY,
-    HIGH_VALUE_LANDMARK_TYPES_ARRAY,
-} from '../../common/constants/place-types.constants';
 import { normalizeUiCategory, PlaceStatus } from '../../common/enums';
 import { User } from '../users/entities/user.entity';
 import {
@@ -32,7 +21,6 @@ import {
 import { Place } from './entities/place.entity';
 import { PlaceEnrichmentMapper } from './mappers/place-enrichment.mapper';
 import { PlaceCandidatePolicy } from './policies/place-candidate.policy';
-import { PlaceGoogleSyncService } from './services/place-google-sync.service';
 import { PlaceListsService } from './services/place-lists.service';
 import { PlaceRelationsService } from './services/place-relations.service';
 import {
@@ -42,9 +30,6 @@ import {
 
 @Injectable()
 export class PlacesService {
-    private readonly logger = new Logger(PlacesService.name);
-    private hasCleanedMockPlaces = false;
-
     constructor(
         @InjectRepository(Place)
         private readonly placeRepo: Repository<Place>,
@@ -55,8 +40,6 @@ export class PlacesService {
         private readonly placeRelationsService?: PlaceRelationsService,
         @Optional()
         private readonly placeListsService?: PlaceListsService,
-        @Optional()
-        private readonly placeGoogleSyncService?: PlaceGoogleSyncService,
     ) {}
 
     /**
@@ -64,20 +47,13 @@ export class PlacesService {
      * Kullanıcıya iki ayrı arama modu sunar:
      * 1 - NEARBY ("Yakınımdaki Konumları Göster")
      * 2 - GLOBAL ("Konum Bağımsız Genel Arama")
-     * Not: Kapalı mekanlar da sonuçlarda gösterilir (gereksiz Google API çağrısını önlemek için),
+     * Not: Kapalı mekanlar da sonuçlarda gösterilir,
      * ancak aktif mekanların altında sıralanır ve status_warning / opening_hours_warning ile döner.
      */
     public async searchPlaces(
         query: SearchPlacesQueryDto,
         currentUser?: User | null,
     ) {
-        const apiKey = this.configService
-            ?.get<string>('googlePlaces.apiKey')
-            ?.trim();
-        if (apiKey) {
-            await this.cleanUnreferencedMockPlacesOnce(apiKey);
-        }
-
         const userLanguage = query.lang || 'tr';
         const limit = query.limit ?? 20;
         const searchMode =
@@ -87,7 +63,6 @@ export class PlacesService {
                 : 'GLOBAL');
 
         const qb = this.placeRepo.createQueryBuilder('place');
-        this.applyHasPhotoFilter(qb);
 
         if (query.q && query.q.trim().length > 0) {
             const searchQuery = query.q.trim();
@@ -124,12 +99,6 @@ export class PlacesService {
         if (normalizedCategory) {
             qb.andWhere('place.ui_category = :uiCategory', {
                 uiCategory: normalizedCategory,
-            });
-        }
-
-        if (query.google_type) {
-            qb.andWhere(`place.google_types @> :googleType::jsonb`, {
-                googleType: JSON.stringify([query.google_type]),
             });
         }
 
@@ -183,12 +152,6 @@ export class PlacesService {
             places = await limitedQb.getMany();
             totalCount = places.length;
         }
-        const rawFetchedCount = places.length;
-        places = places.filter((p) => this.enrichmentMapper.isListablePlace(p));
-        const filteredOutCount = rawFetchedCount - places.length;
-        if (filteredOutCount > 0) {
-            totalCount = Math.max(0, totalCount - filteredOutCount);
-        }
         const placeIds = places.map((p) => p.id);
         const [flaggedMap, relatedRouteIdsMap] = await Promise.all([
             this.placeListsService
@@ -227,19 +190,11 @@ export class PlacesService {
             };
         });
 
-        const trimmedQueryLength = query.q?.trim().length ?? 0;
-
         return {
             search_mode: searchMode,
             items: enrichedItems,
             count: enrichedItems.length,
             total_count: Math.max(totalCount, enrichedItems.length),
-            can_fetch_from_google:
-                this.configService?.get<boolean>('googlePlaces.enabled') ===
-                    true && trimmedQueryLength >= 3,
-            min_google_query_length: 3,
-            google_fetch_prompt:
-                "Aradığınız mekanı bulamadınız mı? Google Haritalar'da Ara",
         };
     }
 
@@ -293,18 +248,10 @@ export class PlacesService {
             }
         }
 
-        const apiKey = this.configService
-            ?.get<string>('googlePlaces.apiKey')
-            ?.trim();
-        if (apiKey) {
-            await this.cleanUnreferencedMockPlacesOnce(apiKey);
-        }
-
         const qb = this.placeRepo
             .createQueryBuilder('place')
             .where('place.status = :status', { status: PlaceStatus.ACTIVE });
 
-        this.applyHasPhotoFilter(qb);
         this.applyGeographyFilters(qb, query);
 
         const normalizedCategory = normalizeUiCategory(query.ui_category);
@@ -348,13 +295,6 @@ export class PlacesService {
             places = await pagedQb.getMany();
             totalCount = offset + places.length;
             hasMore = places.length === limit;
-        }
-        const rawFetchedCount = places.length;
-        places = places.filter((p) => this.enrichmentMapper.isListablePlace(p));
-        const filteredOutCount = rawFetchedCount - places.length;
-        if (filteredOutCount > 0) {
-            totalCount = Math.max(0, totalCount - filteredOutCount);
-            hasMore = offset + places.length < totalCount;
         }
         const placeIds = places.map((p) => p.id);
         const [flaggedMap, relatedRouteIdsMap] = await Promise.all([
@@ -407,18 +347,17 @@ export class PlacesService {
         placeId: string,
         query: NearbyPlacesQueryDto,
     ) {
-        const basePlace = await this.findById(placeId, false);
+        const basePlace = await this.findById(placeId);
         const radius = query.radius ?? 3000;
         const baseCoords = basePlace.location?.coordinates;
         if (!Array.isArray(baseCoords) || baseCoords.length < 2) {
-            // Konumu olmayan mekan (Google verisi silindi): yakın mekan aranamaz.
+            // Konumu olmayan mekan: yakın mekan aranamaz.
             return {
                 base_place_id: basePlace.id,
                 ui_category: basePlace.ui_category,
                 radius_meters: radius,
                 items: [],
                 count: 0,
-                can_fetch_from_google: false,
             };
         }
         const [lng, lat] = baseCoords;
@@ -436,16 +375,12 @@ export class PlacesService {
                 { lng, lat, radius },
             );
 
-        this.applyHasPhotoFilter(qb);
         qb.orderBy('place.verified_hype_score', 'DESC')
             .addOrderBy('place.wikidata_sitelinks', 'DESC')
             .limit(limit);
 
         const nearbyRaw = await qb.getMany();
         const nearby = nearbyRaw.filter((p) => {
-            if (!this.enrichmentMapper.isListablePlace(p)) {
-                return false;
-            }
             const coords = p.location?.coordinates;
             if (!Array.isArray(coords) || coords.length < 2) {
                 return true;
@@ -490,31 +425,18 @@ export class PlacesService {
             radius_meters: radius,
             items: enrichedNearby,
             count: enrichedNearby.length,
-            can_fetch_from_google: false,
         };
     }
 
     /**
-     * TRD 4.2 Adım 3: Mekan Detayı + 30 Günlük Lazy Refresh
+     * TRD 4.2 Adım 3: Mekan Detayı
      */
     public async findById(
         id: string,
-        triggerLazyRefresh = true,
     ): Promise<Place & PlaceWarningsInfo & PlaceDiscoveryEnrichedFields> {
         const place = await this.placeRepo.findOne({ where: { id } });
         if (!place) {
             throw new NotFoundException('Mekan bulunamadı.');
-        }
-
-        if (
-            triggerLazyRefresh &&
-            place.google_place_id &&
-            this.placeGoogleSyncService?.isPlaceStale(place.last_synced_at)
-        ) {
-            void this.placeGoogleSyncService.enqueueLazyRefresh(
-                place.id,
-                place.google_place_id,
-            );
         }
 
         const relatedRouteIdsMap =
@@ -528,6 +450,26 @@ export class PlacesService {
                 relatedRouteIds: relatedRouteIdsMap.get(place.id) ?? [],
             }),
             ...this.enrichmentMapper.buildPlaceWarnings(place),
+        };
+    }
+
+    /**
+     * Kart arka yüzündeki kapak galerisi: mekanın kayıtlı fotoğrafları
+     * (Commons / gezgin yüklemeleri). Dış servise istek atılmaz.
+     */
+    public async getPlaceGallery(placeId: string): Promise<{
+        photo_urls: string[];
+        media_gallery: Place['media_gallery'];
+    }> {
+        const place = await this.placeRepo.findOne({ where: { id: placeId } });
+        if (!place) {
+            throw new NotFoundException('Mekan bulunamadı.');
+        }
+        return {
+            photo_urls: Array.isArray(place.photo_urls) ? place.photo_urls : [],
+            media_gallery: Array.isArray(place.media_gallery)
+                ? place.media_gallery
+                : [],
         };
     }
 
@@ -775,100 +717,6 @@ export class PlacesService {
             } else if (hasNonGlobalLocationRequest) {
                 qb.andWhere('1 = 0');
             }
-        }
-    }
-
-    private applyHasPhotoFilter(qb: SelectQueryBuilder<Place>): void {
-        // OSM mekanları fotoğrafsız da listelenir (bkz. isListablePlace).
-        qb.andWhere(
-            `(place.source = 'osm' OR jsonb_array_length(COALESCE(place.photo_urls, '[]'::jsonb)) > 0 OR jsonb_array_length(COALESCE(place.media_gallery, '[]'::jsonb)) > 0)`,
-        );
-    }
-
-    private async cleanUnreferencedMockPlacesOnce(
-        apiKey?: string,
-    ): Promise<void> {
-        // Bu temizlik fotoğrafsız mekanları da siler; Google askıdayken (ve veri
-        // silindikten sonra) tüm mekanları silmemesi için yalnızca Google açıkken çalışır.
-        if (
-            this.hasCleanedMockPlaces ||
-            !apiKey ||
-            this.configService?.get<boolean>('googlePlaces.enabled') !== true ||
-            typeof this.placeRepo?.query !== 'function'
-        ) {
-            return;
-        }
-        this.hasCleanedMockPlaces = true;
-        try {
-            await this.placeRepo.query(
-                `DELETE FROM places
-                WHERE (
-                    google_place_id LIKE 'ChIJ_mock_%'
-                    OR (
-                        jsonb_array_length(COALESCE(photo_urls, '[]'::jsonb)) = 0
-                        AND jsonb_array_length(COALESCE(media_gallery, '[]'::jsonb)) = 0
-                    )
-                    OR (
-                        jsonb_typeof(google_types) = 'array'
-                        AND jsonb_array_length(google_types) > 0
-                        AND google_types <@ '["locality","sublocality","sublocality_level_1","sublocality_level_2","neighborhood","political","administrative_area_level_1","administrative_area_level_2","administrative_area_level_3","country","continent","postal_code","route","geocode","colloquial_area"]'::jsonb
-                    )
-                    OR (
-                        EXISTS (
-                            SELECT 1
-                            FROM jsonb_array_elements_text(
-                                CASE WHEN jsonb_typeof(google_types) = 'array' THEN google_types ELSE '[]'::jsonb END
-                            ) AS elem
-                            WHERE elem IN ('clothing_store','wholesaler','shoe_store','jewelry_store','electronics_store','furniture_store','hardware_store','home_goods_store','convenience_store','supermarket','grocery_store','auto_parts_store','cell_phone_store','liquor_store','real_estate_agency','insurance_agency','accounting','lawyer','bank','atm','car_dealer','car_rental','car_repair','car_wash','gas_station','plumber','electrician','locksmith','moving_company','storage','laundry','dry_cleaning','tailor','funeral_home','hospital','doctor','dentist','pharmacy','drugstore','veterinary_care','hair_care','hair_salon','barber_shop','beauty_salon','nail_salon','school','primary_school','secondary_school','local_government_office','post_office','police','parking')
-                        )
-                        AND NOT EXISTS (
-                            SELECT 1
-                            FROM jsonb_array_elements_text(
-                                CASE WHEN jsonb_typeof(google_types) = 'array' THEN google_types ELSE '[]'::jsonb END
-                            ) AS lm
-                            WHERE LOWER(lm) = ANY($3::text[])
-                        )
-                    )
-                    OR LOWER(COALESCE(raw_google_payload->>'primaryType', '')) = ANY($1::text[])
-                    OR (
-                        LOWER(COALESCE(raw_google_payload->>'primaryType', '')) = ANY($2::text[])
-                        AND NOT EXISTS (
-                            SELECT 1
-                            FROM jsonb_array_elements_text(
-                                CASE WHEN jsonb_typeof(google_types) = 'array' THEN google_types ELSE '[]'::jsonb END
-                            ) AS lm
-                            WHERE LOWER(lm) = ANY($3::text[])
-                        )
-                    )
-                    OR (
-                        jsonb_typeof(google_types) = 'array'
-                        AND jsonb_array_length(google_types) > 0
-                        AND NOT EXISTS (
-                            SELECT 1
-                            FROM jsonb_array_elements_text(google_types) AS elem
-                            WHERE LOWER(elem) = ANY($4::text[])
-                               OR (
-                                   NOT (LOWER(elem) = ANY($2::text[]))
-                                   AND LOWER(elem) ~ '_(restaurant|cafe|bar|hotel|museum|beach|temple|shrine)$'
-                               )
-                        )
-                    )
-                )
-                AND id NOT IN (SELECT place_id FROM route_stops WHERE place_id IS NOT NULL)
-                AND id NOT IN (SELECT place_id FROM place_list_items WHERE place_id IS NOT NULL)`,
-                [
-                    [...HARD_EXCLUDED_PRIMARY_GOOGLE_TYPES_ARRAY],
-                    [...EXCLUDED_NON_CURATED_GOOGLE_TYPES_ARRAY],
-                    [...HIGH_VALUE_LANDMARK_TYPES_ARRAY],
-                    [...APPROVED_CURATED_GOOGLE_TYPES_ARRAY],
-                ],
-            );
-        } catch (error) {
-            this.logger.warn(
-                `Failed to clean unreferenced mock places: ${
-                    error instanceof Error ? error.message : String(error)
-                }`,
-            );
         }
     }
 }

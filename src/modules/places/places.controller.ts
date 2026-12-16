@@ -5,7 +5,6 @@ import { User } from '../users/entities/user.entity';
 import {
     AddPlaceVibesDto,
     AddPlaceWarningsDto,
-    FetchGooglePlacesDto,
     NearbyPlacesQueryDto,
     PlaceRelatedRoutesQueryDto,
     PlacesFeedQueryDto,
@@ -14,7 +13,6 @@ import {
 import { Place } from './entities/place.entity';
 import { PlacesService } from './places.service';
 import { PlaceAiOverviewService } from './services/place-ai-overview.service';
-import { PlaceGoogleSyncService } from './services/place-google-sync.service';
 import { PlaceRelationsService } from './services/place-relations.service';
 
 @ApiTags('Places')
@@ -24,7 +22,6 @@ export class PlacesController {
         private readonly placesService: PlacesService,
         private readonly placeRelationsService: PlaceRelationsService,
         private readonly placeAiOverviewService: PlaceAiOverviewService,
-        private readonly placeGoogleSyncService: PlaceGoogleSyncService,
     ) {}
 
     @Public()
@@ -48,7 +45,7 @@ export class PlacesController {
         summary:
             'DB-First Mekan Arama ("1 - Yakınımdaki Konumları Göster" [NEARBY] veya "2 - Konum Bağımsız Genel Arama" [GLOBAL])',
         description:
-            'Önce yerel PostgreSQL/PostGIS veritabanında ($0 maliyetle) arama yapar. Sonuçlarla birlikte kullanıcının sahibinden.com tarzı flag durumunu ve 3+ karakter girildiyse "Aradığınız mekanı bulamadınız mı? Google Haritalar\'da Ara" tetikleyicisini döner.',
+            'Yerel PostgreSQL/PostGIS veritabanında arama yapar. Sonuçlarla birlikte kullanıcının flag durumunu döner.',
     })
     searchPlaces(
         @Query() query: SearchPlacesQueryDto,
@@ -72,25 +69,21 @@ export class PlacesController {
     @Public()
     @Get(':id/gallery')
     @ApiOperation({
-        summary:
-            'Mekan kapak galerisi (en az 3 fotoğraf, gerekirse tamamlanır)',
+        summary: 'Mekan kapak galerisi (kayıtlı Commons / gezgin fotoğrafları)',
         description:
-            "Mekanın fotoğrafları 3'ten azsa raw_google_payload.photos içindeki ek fotoğrafları Google'dan çözüp kaydeder ve photo_urls + media_gallery döner. Ek fotoğraf yoksa Google'a istek atılmaz.",
+            'Mekanın kayıtlı photo_urls + media_gallery alanlarını döner; dış servise istek atılmaz.',
     })
     getPlaceGallery(@Param('id') id: string) {
-        return this.placeGoogleSyncService.ensurePlaceGallery(id);
+        return this.placesService.getPlaceGallery(id);
     }
 
     @Public()
     @Get(':id')
     @ApiOperation({
-        summary:
-            'Mekan detayını getir ve 30 günü geçmişse arka planda Lazy Refresh tetikle (Public)',
-        description:
-            'Mekan verisini anında döner. Eğer last_synced_at > 30 gün ise BullMQ kuyruğuna sessizce yenileme işi bırakır.',
+        summary: 'Mekan detayını getir (Public)',
     })
     getPlaceById(@Param('id') id: string): Promise<Place> {
-        return this.placesService.findById(id, true);
+        return this.placesService.findById(id);
     }
 
     @Public()
@@ -121,18 +114,6 @@ export class PlacesController {
         @Query() query: NearbyPlacesQueryDto,
     ) {
         return this.placesService.findNearbyContextual(id, query);
-    }
-
-    @ApiBearerAuth('bearer')
-    @Post('fetch-google')
-    @ApiOperation({
-        summary:
-            'Kullanıcı Tetiklemeli Google Places API Arama ve Çoklu Dil JSONB Upsert',
-        description:
-            'Kullanıcı "Google Maps ile daha fazla gör" butonuna bastığında çalışır. Aynı google_place_id varsa yeni dil çevirisini JSONB içine ekler, yoksa yeni mekan oluşturur.',
-    })
-    fetchFromGoogle(@Body() dto: FetchGooglePlacesDto): Promise<Place[]> {
-        return this.placeGoogleSyncService.fetchAndUpsertFromGoogle(dto);
     }
 
     @ApiBearerAuth('bearer')

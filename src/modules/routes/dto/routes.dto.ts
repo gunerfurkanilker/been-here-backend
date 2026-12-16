@@ -13,7 +13,6 @@ import {
     IsOptional,
     IsString,
     IsUUID,
-    Matches,
     Max,
     MaxLength,
     Min,
@@ -672,7 +671,7 @@ export class DiscoveryDeckQueryDto {
     /**
      * Keşif destesi kategori çoklu seçimi (yalnızca `mode=PLACES`), virgülle ayrılmış:
      * MUSEUM_ART, CAFE_PASTRY, HISTORIC, SCENIC, PARK_NATURE, RESTAURANT, MARKET, NIGHTLIFE.
-     * Mekanın Google türlerinden türetilir; seçilen kategorilerden herhangi birine uyan mekanlar döner.
+     * OSM aktarımında `places.deck_categories`'e yazılır; seçilen kategorilerden herhangi birine uyan mekanlar döner.
      */
     @IsOptional()
     @IsString()
@@ -772,61 +771,6 @@ export class DiscoveryDeckQueryDto {
     @IsOptional()
     @IsIn(['RANDOM', 'HYPE'])
     sort?: 'RANDOM' | 'HYPE';
-}
-
-/** Google aramasında kullanılacak, destede seçili bir şehir. */
-export class DiscoveryDeckSearchCityDto {
-    @Matches(/^[A-Za-z]{2}$/, {
-        message: 'country_code 2 harfli ISO ülke kodu olmalıdır.',
-    })
-    country_code!: string;
-
-    @IsString()
-    @MinLength(1)
-    @MaxLength(120)
-    name!: string;
-}
-
-/**
- * `POST /routes/discovery-deck/google-search`
- * DB'de bulunamayan mekanı, kullanıcının onayıyla destede seçili ülkelerde Google Places'ta arar.
- */
-export class DiscoveryDeckGoogleSearchDto {
-    @IsString()
-    @MinLength(3, {
-        message:
-            'Google Haritalar araması için lütfen en az 3 karakterli bir mekan adı girin.',
-    })
-    @MaxLength(120)
-    q!: string;
-
-    /** Destede seçili ülkelerin ISO kodları (ör. ["DE", "FR"]). */
-    @IsArray()
-    @ArrayMinSize(1, {
-        message: 'Arama için en az bir ülke seçilmelidir.',
-    })
-    @ArrayMaxSize(250)
-    @Matches(/^[A-Za-z]{2}$/, {
-        each: true,
-        message: 'country_codes 2 harfli ISO ülke kodları olmalıdır.',
-    })
-    country_codes!: string[];
-
-    /**
-     * Destede seçili şehirler. Verilirse arama yalnızca bu şehirlerde yapılır
-     * (ülke başına değil şehir başına bir Google çağrısı) ve sonuçlar destedeki
-     * şehir filtresiyle aynı kurala göre elenir.
-     */
-    @IsOptional()
-    @IsArray()
-    @ArrayMaxSize(50)
-    @ValidateNested({ each: true })
-    @Type(() => DiscoveryDeckSearchCityDto)
-    cities?: DiscoveryDeckSearchCityDto[];
-
-    @IsOptional()
-    @IsString()
-    lang?: string = 'tr';
 }
 
 /**

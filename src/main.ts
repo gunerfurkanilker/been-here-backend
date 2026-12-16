@@ -61,7 +61,7 @@ async function bootstrap() {
         .addTag('Users', 'Kullanıcı profili, üyelik paketi ve tercih yönetimi')
         .addTag(
             'Places',
-            'DB-First PostGIS arama, Çoklu Dil JSONB, On-Demand Google Places Upsert ve Vibe etiketleri',
+            'DB-First PostGIS arama, Çoklu Dil JSONB, OpenStreetMap mekan verisi ve Vibe etiketleri',
         )
         .addTag(
             'Routes',

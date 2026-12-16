@@ -6,7 +6,6 @@ import {
     Module,
     NotFoundException,
 } from '@nestjs/common';
-import { getQueueToken } from '@nestjs/bullmq';
 import { PATH_METADATA } from '@nestjs/common/constants';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
@@ -34,13 +33,6 @@ import {
     resolveCountryMetadata,
 } from '../../common/constants/geography.constants';
 import {
-    ACCOMMODATION_GOOGLE_TYPES_ARRAY,
-    DISCOVERY_DECK_ALLOWED_GOOGLE_TYPES_ARRAY,
-    EXCLUDED_NON_CURATED_GOOGLE_TYPES_ARRAY,
-    HARD_EXCLUDED_PRIMARY_GOOGLE_TYPES_ARRAY,
-    HIGH_VALUE_LANDMARK_TYPES_ARRAY,
-} from '../../common/constants/place-types.constants';
-import {
     convertAmountToUsd,
     resolveAmountToUsd,
 } from '../../common/utils/currency.util';
@@ -48,13 +40,11 @@ import { GeographyService } from '../geography/geography.service';
 import { GamificationService } from '../gamification/gamification.service';
 import { MediaService } from '../media/media.service';
 import { MediaQuotaPolicy } from '../media/policies/media-quota.policy';
-import { PLACE_REFRESH_QUEUE } from '../places/constants/places.constants';
 import { PlaceListItem } from '../places/entities/place-list-item.entity';
 import { PlaceList } from '../places/entities/place-list.entity';
 import { Place } from '../places/entities/place.entity';
 import { PlaceEnrichmentMapper } from '../places/mappers/place-enrichment.mapper';
 import { PlacesService } from '../places/places.service';
-import { PlaceAutoSeedService } from '../places/services/place-auto-seed.service';
 import { User } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
 import {
@@ -154,8 +144,6 @@ function createRoutesServiceHarness(options?: {
         validateStopMediaQuota?: jest.Mock;
         createPresignedDownloadUrl: jest.Mock;
     };
-    seedTopRatedPlacesForLocations?: jest.Mock;
-    googlePlacesEnabled?: boolean;
     includeManager?: boolean;
     geographyService?: { getRatePerUsd: jest.Mock };
 }) {
@@ -410,22 +398,13 @@ function createRoutesServiceHarness(options?: {
         }),
     };
 
-    const placeAutoSeedServiceMock = options?.seedTopRatedPlacesForLocations
-        ? {
-              seedTopRatedPlacesForLocations:
-                  options.seedTopRatedPlacesForLocations,
-          }
-        : undefined;
-
     const gamificationServiceMock = {
         addRegionalPointsForRoute: jest.fn().mockResolvedValue(undefined),
         recordPlaceVisitReward: jest.fn().mockResolvedValue(undefined),
         recalculateUserTrustScore: jest.fn().mockResolvedValue(100),
     };
 
-    const configService = new ConfigService({
-        googlePlaces: { enabled: options?.googlePlacesEnabled ?? false },
-    });
+    const configService = new ConfigService();
     const usersService = new UsersService({} as never);
     const resolvedUserRepo =
         options?.includeManager === false || options?.injectUserRepo === false
@@ -461,7 +440,6 @@ function createRoutesServiceHarness(options?: {
         planningMapper,
         enrichmentService,
         resolvedUserRepo,
-        placeAutoSeedServiceMock as never,
         routeStatsRepoMock as never,
     );
     const stopsService = new RouteStopsService(
@@ -1437,7 +1415,7 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
             expect(routeQbMock.andWhere).toHaveBeenCalledWith('1 = 0');
         });
 
-        it('filters PLACES deck by multi-select deck_categories (google types, OR) and ignores unknown tokens', async () => {
+        it('filters PLACES deck by multi-select deck_categories (stored column, OR) and ignores unknown tokens', async () => {
             const { discoveryDeckService, placeQbMock } =
                 createRoutesServiceHarness();
 
@@ -1448,22 +1426,17 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
 
             const deckCategoryCall = placeQbMock.andWhere.mock.calls.find(
                 (call: [string, Record<string, unknown>?]) =>
-                    call[0].includes('deckCategoryTypes'),
-            ) as [string, { deckCategoryTypes?: string[] }] | undefined;
+                    call[0].includes('deckCategoryValues'),
+            ) as [string, { deckCategoryValues?: string[] }] | undefined;
 
             expect(deckCategoryCall).toBeDefined();
-            expect(deckCategoryCall?.[1]?.deckCategoryTypes).toEqual(
-                expect.arrayContaining(['museum', 'art_gallery', 'restaurant']),
-            );
-            expect(deckCategoryCall?.[1]?.deckCategoryTypes).not.toContain(
-                'cafe',
-            );
             expect(deckCategoryCall?.[0]).toContain(
-                "LOWER(dc) LIKE '%\\_museum' ESCAPE '\\'",
+                'jsonb_exists_any(place.deck_categories',
             );
-            expect(deckCategoryCall?.[0]).toContain(
-                "LOWER(dc) LIKE '%\\_restaurant' ESCAPE '\\'",
-            );
+            expect(deckCategoryCall?.[1]?.deckCategoryValues).toEqual([
+                'MUSEUM_ART',
+                'RESTAURANT',
+            ]);
 
             placeQbMock.andWhere.mockClear();
             await discoveryDeckService.getDiscoveryDeck({
@@ -1473,7 +1446,7 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
             expect(
                 placeQbMock.andWhere.mock.calls.some(
                     (call: [string, Record<string, unknown>?]) =>
-                        call[0].includes('deckCategoryTypes'),
+                        call[0].includes('deckCategoryValues'),
                 ),
             ).toBe(false);
         });
@@ -2611,7 +2584,7 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
             expect(random).toMatchObject({ offset: 0, has_more: false });
         });
 
-        it('getDiscoveryDeck(mode=PLACES) enforces accommodation exclusion, hard/non-curated primaryType exclusions, landmark exception, and strict Discovery Deck allowlist', async () => {
+        it('getDiscoveryDeck(mode=PLACES) excludes accommodation categories without Google type filters', async () => {
             const { discoveryDeckService, placeQbMock } =
                 createRoutesServiceHarness({
                     qbPlaces: [],
@@ -2641,93 +2614,14 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
                 'STAY',
             ]);
 
-            // 2. google_types konaklama dışlaması (Single Source of Truth)
-            const accommodationTypesCall = andWhereCalls.find((c) =>
-                c.sql.includes(
-                    "NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(place.google_types, '[]'::jsonb)) AS gt WHERE LOWER(gt) IN (:...accommodationGoogleTypes))",
+            // 2. Google türü tabanlı ek süzgeçler kaldırıldı (veri OSM'den).
+            expect(
+                andWhereCalls.some(
+                    (c) =>
+                        c.sql.includes('google_types') ||
+                        c.sql.includes('raw_google_payload'),
                 ),
-            );
-            expect(accommodationTypesCall).toBeDefined();
-            expect(
-                accommodationTypesCall?.params?.accommodationGoogleTypes,
-            ).toEqual(ACCOMMODATION_GOOGLE_TYPES_ARRAY);
-            expect(
-                accommodationTypesCall?.params?.accommodationGoogleTypes,
-            ).toEqual(
-                expect.arrayContaining([
-                    'lodging',
-                    'hotel',
-                    'resort_hotel',
-                    'boutique_hotel',
-                    'motel',
-                    'hostel',
-                    'campground',
-                    'glamping_site',
-                ]),
-            );
-
-            // 3. HARD_EXCLUDED_PRIMARY_GOOGLE_TYPES_ARRAY dışlaması
-            const hardExcludedCall = andWhereCalls.find((c) =>
-                c.sql.includes(
-                    "LOWER(COALESCE(place.raw_google_payload->>'primaryType', '')) NOT IN (:...hardExcludedPrimaryTypes)",
-                ),
-            );
-            expect(hardExcludedCall).toBeDefined();
-            expect(hardExcludedCall?.params?.hardExcludedPrimaryTypes).toEqual(
-                HARD_EXCLUDED_PRIMARY_GOOGLE_TYPES_ARRAY,
-            );
-            expect(hardExcludedCall?.params?.hardExcludedPrimaryTypes).toEqual(
-                expect.arrayContaining([
-                    'picnic_ground',
-                    'fast_food_restaurant',
-                    'bowling_alley',
-                    'tour_agency',
-                ]),
-            );
-
-            // 4. EXCLUDED_NON_CURATED_GOOGLE_TYPES_ARRAY (HIGH_VALUE_LANDMARK_TYPES_ARRAY istisnalı) dışlaması
-            const nonCuratedCall = andWhereCalls.find(
-                (c) =>
-                    c.sql.includes('NOT IN (:...excludedNonCuratedTypes)') &&
-                    c.sql.includes('IN (:...highValueLandmarkTypes)'),
-            );
-            expect(nonCuratedCall).toBeDefined();
-            expect(nonCuratedCall?.params?.excludedNonCuratedTypes).toEqual(
-                EXCLUDED_NON_CURATED_GOOGLE_TYPES_ARRAY,
-            );
-            expect(nonCuratedCall?.params?.highValueLandmarkTypes).toEqual(
-                HIGH_VALUE_LANDMARK_TYPES_ARRAY,
-            );
-
-            // 5. Kesin Allowlist kuralı (boş google_types korumalı + ESCAPE '\\' pattern'ları)
-            const allowlistCall = andWhereCalls.find(
-                (c) =>
-                    c.sql.includes(
-                        "jsonb_typeof(COALESCE(place.google_types, '[]'::jsonb)) <> 'array'",
-                    ) &&
-                    c.sql.includes('IN (:...discoveryDeckAllowedTypes)') &&
-                    c.sql.includes("LIKE '%\\_restaurant' ESCAPE '\\'"),
-            );
-            expect(allowlistCall).toBeDefined();
-            expect(allowlistCall?.params?.discoveryDeckAllowedTypes).toEqual(
-                DISCOVERY_DECK_ALLOWED_GOOGLE_TYPES_ARRAY,
-            );
-            expect(
-                allowlistCall?.params?.discoveryDeckAllowedTypes as string[],
-            ).not.toContain('picnic_ground');
-            expect(
-                allowlistCall?.params?.discoveryDeckAllowedTypes as string[],
-            ).not.toContain('hotel');
-            expect(
-                allowlistCall?.params?.discoveryDeckAllowedTypes as string[],
-            ).toEqual(
-                expect.arrayContaining([
-                    'tourist_attraction',
-                    'museum',
-                    'restaurant',
-                    'hiking_area',
-                ]),
-            );
+            ).toBe(false);
         });
     });
 
@@ -4112,205 +4006,6 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
         });
     });
 
-    describe('Discovery Deck (mode=PLACES) — Auto-Seed Top-Rated Google Places Fallback', () => {
-        const makePlace = (id: string, name: string, city = 'Lizbon') => ({
-            id,
-            default_name: name,
-            name_translations: {},
-            country_code: 'PT',
-            city,
-            ui_category: UiCategory.DESTINATION,
-            estimated_duration_minutes: 90,
-            verified_hype_score: 50,
-            status: PlaceStatus.ACTIVE,
-        });
-
-        it('triggers seedTopRatedPlacesForLocations with original-case city & countryCodes when DB has < 5 places, refreshes DB query, and returns seeded_from_google_count', async () => {
-            const initialPlaces = [makePlace('p-init-1', 'Alfama')];
-            const refreshedPlaces = [
-                makePlace('p-init-1', 'Alfama'),
-                makePlace('p-seed-1', 'Belém Tower'),
-                makePlace('p-seed-2', 'Jerónimos Monastery'),
-                makePlace('p-seed-3', 'São Jorge Castle'),
-                makePlace('p-seed-4', 'LX Factory'),
-                makePlace('p-seed-5', 'Time Out Market'),
-            ];
-
-            const seedMock = jest.fn().mockResolvedValue({
-                seededCount: 5,
-                savedPlaces: refreshedPlaces.slice(1),
-            });
-
-            const { discoveryDeckService, placeQbMock } =
-                createRoutesServiceHarness({
-                    seedTopRatedPlacesForLocations: seedMock,
-                });
-
-            placeQbMock.getMany
-                .mockResolvedValueOnce(initialPlaces)
-                .mockResolvedValueOnce(refreshedPlaces);
-
-            const res = await discoveryDeckService.getDiscoveryDeck({
-                mode: 'PLACES',
-                cities: 'Lizbon, lizbon',
-                countries: 'PT',
-                source_modes: 'ORIGINAL_ROUTE',
-                lang: 'tr',
-                limit: 20,
-            });
-
-            expect(seedMock).toHaveBeenCalledTimes(1);
-            expect(seedMock).toHaveBeenCalledWith({
-                cities: ['Lizbon'],
-                countryCodes: ['PT'],
-                lang: 'tr',
-                targetCount: 50,
-                minRating: 4.0,
-                maxPhotosPerPlace: 1,
-            });
-            expect(placeQbMock.getMany).toHaveBeenCalledTimes(2);
-            expect(res.mode).toBe('PLACES');
-            expect(res.count).toBe(6);
-            expect(res.items).toHaveLength(6);
-            expect(
-                (res as { seeded_from_google_count: number })
-                    .seeded_from_google_count,
-            ).toBe(5);
-            expect(
-                (res as { can_fetch_from_google: boolean })
-                    .can_fetch_from_google,
-            ).toBe(false);
-        });
-
-        it('does NOT call seedTopRatedPlacesForLocations when DB already has >= 5 places', async () => {
-            const fivePlaces = [
-                makePlace('p-1', 'Place 1'),
-                makePlace('p-2', 'Place 2'),
-                makePlace('p-3', 'Place 3'),
-                makePlace('p-4', 'Place 4'),
-                makePlace('p-5', 'Place 5'),
-            ];
-            const seedMock = jest.fn();
-
-            const { discoveryDeckService, placeQbMock } =
-                createRoutesServiceHarness({
-                    qbPlaces: fivePlaces,
-                    seedTopRatedPlacesForLocations: seedMock,
-                });
-
-            const res = await discoveryDeckService.getDiscoveryDeck({
-                mode: 'PLACES',
-                cities: 'Lizbon',
-                countries: 'PT',
-                source_modes: 'ORIGINAL_ROUTE',
-            });
-
-            expect(seedMock).not.toHaveBeenCalled();
-            expect(placeQbMock.getMany).toHaveBeenCalledTimes(1);
-            expect(res.count).toBe(5);
-            expect(
-                (res as { seeded_from_google_count: number })
-                    .seeded_from_google_count,
-            ).toBe(0);
-            expect(
-                (res as { can_fetch_from_google: boolean })
-                    .can_fetch_from_google,
-            ).toBe(false);
-        });
-
-        it('does NOT call seedTopRatedPlacesForLocations when source_modes is TRAVELER_ROUTES only', async () => {
-            const seedMock = jest.fn();
-            const { discoveryDeckService } = createRoutesServiceHarness({
-                qbPlaces: [makePlace('p-1', 'Alfama')],
-                seedTopRatedPlacesForLocations: seedMock,
-            });
-
-            const res = await discoveryDeckService.getDiscoveryDeck({
-                mode: 'PLACES',
-                cities: 'Lizbon',
-                countries: 'PT',
-                source_modes: 'TRAVELER_ROUTES',
-            });
-
-            expect(seedMock).not.toHaveBeenCalled();
-            expect(
-                (res as { seeded_from_google_count: number })
-                    .seeded_from_google_count,
-            ).toBe(0);
-        });
-
-        it('does NOT call seedTopRatedPlacesForLocations when q, vibe, traveler_ids is set, or when no city/country is selected', async () => {
-            const seedMock = jest.fn();
-            const { discoveryDeckService } = createRoutesServiceHarness({
-                qbPlaces: [makePlace('p-1', 'Alfama')],
-                seedTopRatedPlacesForLocations: seedMock,
-            });
-
-            await discoveryDeckService.getDiscoveryDeck({
-                mode: 'PLACES',
-                cities: 'Lizbon',
-                countries: 'PT',
-                q: 'kale',
-            });
-            await discoveryDeckService.getDiscoveryDeck({
-                mode: 'PLACES',
-                cities: 'Lizbon',
-                countries: 'PT',
-                vibe: 'Romantik',
-            });
-            await discoveryDeckService.getDiscoveryDeck({
-                mode: 'PLACES',
-                cities: 'Lizbon',
-                countries: 'PT',
-                traveler_ids: 'user-1',
-            });
-            await discoveryDeckService.getDiscoveryDeck({
-                mode: 'PLACES',
-                source_modes: 'ORIGINAL_ROUTE',
-            });
-
-            expect(seedMock).not.toHaveBeenCalled();
-        });
-
-        it('degrades gracefully and returns existing DB places without throwing when seedTopRatedPlacesForLocations throws an error', async () => {
-            const existingPlaces = [
-                makePlace('p-db-1', 'Alfama'),
-                makePlace('p-db-2', 'Bairro Alto'),
-            ];
-            const seedMock = jest
-                .fn()
-                .mockRejectedValue(new Error('Google API 503 unavailable'));
-
-            const { discoveryDeckService, placeQbMock } =
-                createRoutesServiceHarness({
-                    qbPlaces: existingPlaces,
-                    seedTopRatedPlacesForLocations: seedMock,
-                    googlePlacesEnabled: true,
-                });
-
-            const res = await discoveryDeckService.getDiscoveryDeck({
-                mode: 'PLACES',
-                city: 'Lizbon',
-                countries: 'PT',
-                source_modes: 'ORIGINAL_ROUTE',
-            });
-
-            expect(seedMock).toHaveBeenCalledTimes(1);
-            expect(placeQbMock.getMany).toHaveBeenCalledTimes(1);
-            expect(res.mode).toBe('PLACES');
-            expect(res.count).toBe(2);
-            expect(res.items).toHaveLength(2);
-            expect(
-                (res as { seeded_from_google_count: number })
-                    .seeded_from_google_count,
-            ).toBe(0);
-            expect(
-                (res as { can_fetch_from_google: boolean })
-                    .can_fetch_from_google,
-            ).toBe(true);
-        });
-    });
-
     describe('Relational Schema Split (RouteRequirements & RouteStats) & Flat JSON Contracts', () => {
         const testUser = {
             id: 'user-split-1',
@@ -4566,10 +4261,6 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
                 getMongoRepository: jest.fn(() => mockRepo),
                 manager: { getRepository: jest.fn(() => mockRepo) },
             };
-            const mockQueue = {
-                add: jest.fn(),
-            };
-
             @Global()
             @Module({
                 providers: [{ provide: DataSource, useValue: mockDataSource }],
@@ -4606,8 +4297,6 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
                 .useValue(mockRepo)
                 .overrideProvider(getRepositoryToken(PlaceListItem))
                 .useValue(mockRepo)
-                .overrideProvider(getQueueToken(PLACE_REFRESH_QUEUE))
-                .useValue(mockQueue)
                 .overrideProvider(UsersService)
                 .useValue({ isPremiumActive: jest.fn(() => false) })
                 .overrideProvider(GeographyService)
@@ -4634,10 +4323,6 @@ describe('Routes Module — Mobile Sync (Entities, DTOs, Geo/Budget/Keyword Filt
                     findById: jest.fn(),
                     addCommunityVibes: jest.fn(),
                     addCommunityWarnings: jest.fn(),
-                })
-                .overrideProvider(PlaceAutoSeedService)
-                .useValue({
-                    seedTopRatedPlacesForLocations: jest.fn(),
                 })
                 .overrideProvider(PlaceEnrichmentMapper)
                 .useValue(new PlaceEnrichmentMapper())
